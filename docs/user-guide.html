@@ -349,6 +349,7 @@ footer { color: var(--muted); font-size: 14px; border-top: 1px solid var(--line)
 <span class="k">"mc.transfer.longLines"</span>: "abort"</pre><button class="copy" type="button">Copy</button></div>
     <ul>
       <li>Rather than turning the dialog off, you can keep it and press <kbd>Shift+F5</kbd> whenever you want last time's settings without being asked.</li>
+      <li>A file from your PC copied to a data set that is not there yet gets one shaped for it: a sequential FB 80 when every line fits in 80, and otherwise the allocation dialog opens with VB and a record length for the longest line, for you to accept or change. A file cannot be copied over a library (PDS); go into it and copy it in as a member.</li>
       <li>Leave <code>longLines</code> on <code>abort</code>. <code>truncate</code> cuts the ends off long lines without telling you, which easily breaks JCL; <code>wrap</code> continues the line on the next record.</li>
     </ul>
   </div>

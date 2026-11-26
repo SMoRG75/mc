@@ -199,6 +199,13 @@ class App {
       case 'search':
         searchUpdate(message);
         break;
+      case 'allocate': {
+        const { id, name, spec, note } = message;
+        void datasetDialog(name, { spec, note }).then((answer) => {
+          send({ type: 'allocated', id, spec: answer?.spec });
+        });
+        break;
+      }
     }
   }
 

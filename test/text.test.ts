@@ -63,7 +63,8 @@ test('abort refuses the transfer and names the line', () => {
   assert.throws(() => fitToRecordLength(`ok\n${'X'.repeat(132)}`, 80, 'abort'), (err: unknown) => {
     assert.ok(err instanceof UserFacingError);
     assert.match(err.message, /Line 2 is 132 characters/);
-    assert.match(err.message, /LRECL 80/);
+    // What a record holds, not the LRECL: for VB that is four less.
+    assert.match(err.message, /a record in the destination holds 80/);
     return true;
   });
 });

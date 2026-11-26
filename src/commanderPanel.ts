@@ -2,10 +2,10 @@ import * as vscode from 'vscode';
 import { randomBytes } from 'node:crypto';
 import {
   reportsProgress,
-  type ClientMessage, type HostMessage, type ListingDto, type PaneId, type PaneKind, type PaneLocation,
-  type SearchHitDto, type SearchQuery, type TransferJobDto, type TransferOptions,
+  type ClientMessage, type DatasetSpec, type HostMessage, type ListingDto, type PaneId, type PaneKind,
+  type PaneLocation, type SearchHitDto, type SearchQuery, type TransferJobDto, type TransferOptions,
 } from './shared/protocol';
-import type { Entry, PaneProvider, ProviderRegistry } from './core/provider';
+import type { Entry, NewFile, PaneProvider, ProviderRegistry } from './core/provider';
 import { TransferQueue, type TransferRequest } from './core/transferQueue';
 import { planCopy, removeMovedFolders, type ConflictAnswer, type MovedFolder } from './core/treeCopy';
 import { search } from './core/search';
@@ -103,6 +103,8 @@ export class CommanderPanel {
    * normal when the last of them is done, not when the first one is.
    */
   private working = 0;
+  /** Allocation dialogs the webview is showing for a copy, by the id sent with them. */
+  private readonly allocations = new Map<string, (spec: DatasetSpec | undefined) => void>();
 
   static show(
     context: vscode.ExtensionContext,
@@ -218,6 +220,9 @@ export class CommanderPanel {
     for (const timer of Object.values(this.refreshTimers)) clearTimeout(timer);
     for (const running of this.searches.values()) running.abort();
     for (const waiting of this.recalls) waiting.abort();
+    // A copy waiting on a dialog that is gone leaves those files out.
+    for (const answer of this.allocations.values()) answer(undefined);
+    this.allocations.clear();
     this.queue.cancelAll();
     for (const d of this.disposables) d.dispose();
   }
@@ -337,6 +342,13 @@ export class CommanderPanel {
         case 'cancelTransfer':
           this.queue.cancel(msg.id);
           break;
+
+        case 'allocated': {
+          const answer = this.allocations.get(msg.id);
+          this.allocations.delete(msg.id);
+          answer?.(msg.spec);
+          break;
+        }
 
         case 'commandLine':
           await this.runCommandLine(msg.pane, msg.line);
@@ -680,6 +692,7 @@ export class CommanderPanel {
       entries: entryIds.map((id) => this.entry(from, id)),
       options, move,
       ask: (name, where, many) => askConflict(name, target.label(where), many),
+      allocate: (name, _where, file) => this.askAllocation(name, file),
       signal: new AbortController().signal,
     });
     if (plan.problems.length > 0) {
@@ -697,6 +710,19 @@ export class CommanderPanel {
     if (plan.foldersMade > 0) this.refreshSoon(to);
     const finished = this.queue.enqueue(plan.requests);
     if (plan.moved.length > 0) void finished.then(() => this.removeMoved(source, plan.moved));
+  }
+
+  /**
+   * The F7 dialog in the webview, filled in for a file a copy is about to
+   * allocate a data set for, and the answer: the same dialog the user knows,
+   * with the same fields, rather than a second way of describing a data set.
+   */
+  private askAllocation(name: string, file: NewFile): Promise<DatasetSpec | undefined> {
+    const id = randomBytes(8).toString('hex');
+    return new Promise((resolve) => {
+      this.allocations.set(id, resolve);
+      this.post({ type: 'allocate', id, name, spec: file.dataset, note: file.ask ?? '' });
+    });
   }
 
   /**

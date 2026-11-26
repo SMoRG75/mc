@@ -10,6 +10,18 @@
   listed as a PDS, and `..` and `'NAME'` went to z/OSMF as data set names.
   A filter of wildcards only, like `*`, is refused with a message that says
   why, rather than one about migrated data sets.
+- **A file copied to a new data set gets one shaped for it.** F5 or F6 of
+  a file from local disk to a data set that is not there yet reads its lines
+  first. When they all fit in 80 it is allocated as sequential FB 80; when
+  one does not, the F7 dialog opens with VB and a record length for the
+  longest line, to take or change — Cancel leaves that file out. Before, the
+  data set was left to z/OSMF's defaults, and long lines did not fit.
+- **A file is not written over a library.** Copying a file to the name of a
+  PDS or PDS/E failed in z/OS with "EDC5047I An invalid file name"; it now
+  says that the target is a library and that a file goes into one as a
+  member.
+- **Text going into a VB data set is fitted to what a record holds**, four
+  bytes less than the LRECL, where it was fitted to the LRECL itself.
 - **A refused password is not sent again.** The first 401 from z/OSMF or
   RSE API stops every pane, transfer and command on that profile from
   trying the same credentials, where a listing used to try twice and each

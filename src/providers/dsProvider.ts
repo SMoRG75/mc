@@ -7,7 +7,7 @@ import type {
   Capabilities, ColumnDef, DatasetSpec, PaneLocation, TransferOptions,
 } from '../shared/protocol';
 import type {
-  Destination, Entry, FolderShape, Listing, ListOptions, PaneProvider, SourceItem,
+  Destination, Entry, FolderShape, Listing, ListOptions, NewFile, PaneProvider, SourceItem, TextShape,
 } from '../core/provider';
 import type { SessionManager } from '../zowe/sessions';
 import { CredentialsRefused, describeError, UserFacingError } from '../core/errors';
@@ -376,13 +376,14 @@ export class DsProvider implements PaneProvider {
     const host = await this.sessions.host(this.kind, loc.profile);
     const { session, api } = host;
     const target = targetOf(loc, name);
+    const binary = resolveMode(options, name, this.settings.binaryExtensions()) === 'binary';
+    const lrecl = await this.prepare(host, loc, name, options, binary);
 
-    if (resolveMode(options, name, this.settings.binaryExtensions()) === 'binary') {
+    if (binary) {
       await api.Upload.bufferToDataSet(session, data, target, { binary: true });
       return;
     }
 
-    const lrecl = await this.recordLengthFor(host, loc, name);
     const records = fitToRecordLength(data.toString('utf8'), lrecl, options.longLines);
     await api.Upload.bufferToDataSet(
       session,
@@ -409,12 +410,14 @@ export class DsProvider implements PaneProvider {
     const upload = (body: Readable, settings: { binary?: boolean; encoding?: string }) =>
       pacedUpload(body, signal, (stream) => api.Upload.streamToDataSet(session, stream, target, settings));
 
-    if (resolveMode(options, name, this.settings.binaryExtensions()) === 'binary') {
+    const binary = resolveMode(options, name, this.settings.binaryExtensions()) === 'binary';
+    const lrecl = await this.prepare(host, loc, name, options, binary);
+
+    if (binary) {
       await upload(source, { binary: true });
       return;
     }
 
-    const lrecl = await this.recordLengthFor(host, loc, name);
     const records = pipeline(source, new RecordFitter(lrecl, options.longLines), () => undefined);
     const text = { encoding: options.codepage };
     await (options.longLines === 'abort'
@@ -422,10 +425,65 @@ export class DsProvider implements PaneProvider {
       : upload(records, text));
   }
 
-  /** What text has to be fitted to: the target's LRECL, or 80 for one that is not there yet. */
-  private async recordLengthFor(host: ZosHost, loc: PaneLocation, name: string): Promise<number> {
-    const attributes = await this.attributes(host, isFilter(loc.path) ? name : loc.path);
-    return Number(attributes?.lrecl ?? 80) || 80;
+  /**
+   * Makes sure there is something to write into, and says how much of a line a
+   * record of it holds — what text is fitted to.
+   *
+   * At the data set level that means a sequential data set: a library under
+   * that name cannot be written over, only into as members, and z/OS refuses
+   * it as an invalid file name, which explains nothing. One that is not there
+   * is allocated with what the copy worked out for it, if anything; otherwise
+   * it is left to z/OSMF, as before, and taken to be 80 wide.
+   *
+   * Inside a PDS it is the library's own record length. Binary data is not
+   * fitted to anything, so a member written as binary costs no lookup.
+   */
+  private async prepare(
+    host: ZosHost, loc: PaneLocation, name: string, options: TransferOptions, binary: boolean,
+  ): Promise<number> {
+    if (!isFilter(loc.path)) {
+      if (binary) return 0;
+      const library = await this.attributes(host, loc.path);
+      return recordRoom(library?.recfm, Number(library?.lrecl ?? 80) || 80);
+    }
+    const dsname = datasetName(`'${name}'`, '');
+    const existing = await this.attributes(host, dsname);
+    if (existing && isPartitioned(existing.dsorg)) {
+      throw new UserFacingError(
+        `${dsname} is a library (${existing.dsorg}), and a file cannot be written over one.`,
+        'In a library a file goes in as a member: Enter on it and copy there. To have the file '
+        + 'as a data set of its own, delete the library and allocate it with F7 as Sequential — '
+        + 'or copy it to a name that is not there yet, which is allocated for it.',
+      );
+    }
+    if (!existing && options.allocate) {
+      await this.allocate(host, dsname, options.allocate);
+      return recordRoom(options.allocate.recfm, options.allocate.lrecl);
+    }
+    return recordRoom(existing?.recfm, Number(existing?.lrecl ?? 80) || 80);
+  }
+
+  /**
+   * A sequential data set for a file that is coming: FB 80 when every line
+   * fits in 80, as anyone would expect; otherwise variable records long enough
+   * for the longest line, which is worth showing before it is allocated —
+   * the record format cannot be changed afterwards.
+   */
+  newFile(loc: PaneLocation, _name: string, text: TextShape): NewFile | undefined {
+    if (!isFilter(loc.path)) return undefined;
+    if (text.longest <= 80) {
+      return { dataset: { type: 'seq', recfm: 'FB', lrecl: 80, alcunit: 'TRK', ...space(text.lines * 80) } };
+    }
+    // Four bytes of each variable record are its length; 32756 is as long as
+    // one gets, and a longer line is left to the long-lines choice.
+    const lrecl = Math.min(MAX_VB_LRECL, text.longest + 4);
+    return {
+      dataset: { type: 'seq', recfm: 'VB', lrecl, alcunit: 'TRK', ...space(text.bytes + 4 * text.lines) },
+      ask: `Its longest line is ${text.longest} characters, more than the 80 a data set usually has. `
+        + (text.longest + 4 > MAX_VB_LRECL
+          ? `Even VB ${MAX_VB_LRECL} cannot hold it, so the long-lines choice decides what happens to it.`
+          : `VB ${lrecl} holds every line as it is.`),
+    };
   }
 
   /**
@@ -673,6 +731,23 @@ function explainListFailure(err: unknown, filter: string): UserFacingError {
 
 /** Half a 3390 track: the block size everyone has used since the 1990s. */
 const HALF_TRACK = 27998;
+
+/** The longest variable record there is, its four-byte length included. */
+const MAX_VB_LRECL = 32756;
+
+/** How much of a line one record holds: a variable one spends four bytes on its length. */
+function recordRoom(recfm: string | undefined, lrecl: number): number {
+  return /^V/i.test(recfm ?? '') ? Math.max(1, lrecl - 4) : lrecl;
+}
+
+/**
+ * Tracks for `bytes` of records, two half-track blocks to a track, with a
+ * quarter more for what blocking leaves over, and half again as secondary.
+ */
+function space(bytes: number): { primary: number; secondary: number } {
+  const primary = Math.max(1, Math.ceil((bytes * 1.25) / (2 * HALF_TRACK)));
+  return { primary, secondary: Math.max(1, Math.ceil(primary / 2)) };
+}
 
 /**
  * A copy of a PDS, allocated the way the original is: same organisation,

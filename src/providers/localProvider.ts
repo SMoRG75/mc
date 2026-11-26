@@ -5,7 +5,10 @@ import * as path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Capabilities, ColumnDef, PaneLocation, TransferOptions } from '../shared/protocol';
-import type { Destination, Entry, Listing, ListOptions, PaneProvider, SourceItem } from '../core/provider';
+import type {
+  Destination, Entry, Listing, ListOptions, PaneProvider, SourceItem, TextShape,
+} from '../core/provider';
+import { measureText } from '../core/text';
 
 interface LocalRef { fullPath: string; isDirectory: boolean }
 
@@ -104,6 +107,13 @@ export class LocalProvider implements PaneProvider {
 
   async write(loc: PaneLocation, name: string, data: Buffer, _options: TransferOptions): Promise<void> {
     await fs.writeFile(path.join(loc.path, name), data);
+  }
+
+  /** Read here, where it costs nothing next to the upload that follows. */
+  async measure(_loc: PaneLocation, entry: Entry, signal: AbortSignal): Promise<TextShape | undefined> {
+    const ref = entry.ref as LocalRef;
+    if (ref.isDirectory) return undefined;
+    return measureText(createReadStream(ref.fullPath), signal);
   }
 
   async readTo(

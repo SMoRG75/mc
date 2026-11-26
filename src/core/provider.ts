@@ -69,6 +69,25 @@ export interface ListOptions {
   all?: boolean;
 }
 
+/** What a text file's lines need of a record: what a new data set for it is shaped by. */
+export interface TextShape {
+  /** The longest line, in characters, without its line break. */
+  longest: number;
+  /** Lines — records, once it is a data set. */
+  lines: number;
+  bytes: number;
+}
+
+/** How a file that is not there yet has to be made before it can be written. */
+export interface NewFile {
+  dataset: DatasetSpec;
+  /**
+   * Why the user should see it before it is allocated — a shape other than
+   * the one they would expect. Left out, it is allocated without asking.
+   */
+  ask?: string;
+}
+
 /** Where `cd` lands, and the entry id the cursor belongs on there, if one. */
 export interface Destination {
   location: PaneLocation;
@@ -203,6 +222,21 @@ export interface PaneProvider {
    * that would land on one another before either is written.
    */
   nameKey?(loc: PaneLocation, name: string): string;
+
+  /**
+   * A file's lines, read through once — for a copy to shape what it lands in.
+   * Undefined for something that is not text. Left out where reading a file
+   * costs a download: only local disk measures.
+   */
+  measure?(loc: PaneLocation, entry: Entry, signal: AbortSignal): Promise<TextShape | undefined>;
+
+  /**
+   * What a file copied into `loc` as `name`, which is not there yet, has to be
+   * allocated as: a data set has a record format and length, which a file in a
+   * directory or a member of a PDS does not choose. Undefined where a file is
+   * simply written. The result goes into the transfer as `options.allocate`.
+   */
+  newFile?(loc: PaneLocation, name: string, text: TextShape): NewFile | undefined;
 
   /** True when `name` already exists in `loc` — drives the conflict prompt. */
   exists(loc: PaneLocation, name: string): Promise<boolean>;

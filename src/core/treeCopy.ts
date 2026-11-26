@@ -1,5 +1,5 @@
-import { sameLocation, type PaneLocation, type TransferOptions } from '../shared/protocol';
-import type { Entry, PaneProvider } from './provider';
+import { sameLocation, type DatasetSpec, type PaneLocation, type TransferOptions } from '../shared/protocol';
+import type { Entry, NewFile, PaneProvider } from './provider';
 import type { TransferRequest } from './transferQueue';
 import { describeError } from './errors';
 
@@ -19,6 +19,12 @@ export interface CopyRequest {
    * more than one thing being copied. No answer means skip.
    */
   ask(name: string, where: PaneLocation, many: boolean): Promise<ConflictAnswer | undefined>;
+  /**
+   * Shown a data set the copy is about to allocate for a file, when its shape
+   * is not the expected one; resolves with what to allocate, or nothing to
+   * leave the file out. Left out, the suggestion is taken as it is.
+   */
+  allocate?(name: string, where: PaneLocation, file: NewFile): Promise<DatasetSpec | undefined>;
   signal: AbortSignal;
 }
 
@@ -126,13 +132,34 @@ class Planner {
     }
     if (!this.claim(entry, targetLoc, name)) return;
 
+    // A file that will be made rather than written over may need a shape:
+    // knowing that takes knowing whether it is there, even when overwriting.
+    const shaping = Boolean(target.newFile && source.measure) && options.mode !== 'binary';
     // Nothing needs asking about in a folder this copy has just made.
-    if (merging && options.onConflict !== 'overwrite' && await target.exists(targetLoc, name)) {
+    const there = merging && (options.onConflict !== 'overwrite' || shaping)
+      && await target.exists(targetLoc, name);
+    if (there && options.onConflict !== 'overwrite') {
       if (options.onConflict === 'skip') return;
       if (await this.decide(name, targetLoc, many) === 'skip') return;
     }
+    let allocate: DatasetSpec | undefined;
+    if (shaping && !there) {
+      const text = await source.measure!(sourceLoc, entry, this.request.signal);
+      const file = text && target.newFile!(targetLoc, name, text);
+      if (file) {
+        allocate = file.ask && this.request.allocate
+          ? await this.request.allocate(name, targetLoc, file)
+          : file.dataset;
+        if (!allocate) {
+          this.leaveOut(entry.dto.name, 'its data set was not allocated.');
+          return;
+        }
+      }
+    }
     this.plan.requests.push({
-      source, sourceLoc, target, targetLoc, entry, name, options, move: this.request.move,
+      source, sourceLoc, target, targetLoc, entry, name,
+      options: allocate ? { ...options, allocate } : options,
+      move: this.request.move,
     });
   }
 

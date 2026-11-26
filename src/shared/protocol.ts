@@ -173,6 +173,12 @@ export interface TransferOptions {
   onConflict: 'ask' | 'overwrite' | 'skip' | 'newer';
   /** Destination pattern; `*` keeps the source name. */
   destination: string;
+  /**
+   * What a data set that is not there yet is allocated with before the file is
+   * written into it. Never from the dialog: the copy works it out per file,
+   * from the file's own lines, and asks when that is not the usual FB 80.
+   */
+  allocate?: DatasetSpec;
 }
 
 export interface TransferJobDto {
@@ -290,6 +296,12 @@ export type HostMessage =
    */
   | { type: 'focus' }
   /**
+   * A copy is about to allocate `name` for a file that does not fit the usual
+   * shape: the F7 dialog, filled in with `spec`, saying why in `note`. The
+   * answer comes back as `allocated` with the same `id`.
+   */
+  | { type: 'allocate'; id: string; name: string; spec: DatasetSpec; note: string }
+  /**
    * A search under way: the hits since the last one, and how far it has got.
    * `done` comes once, last, with what it had to leave out.
    */
@@ -353,7 +365,9 @@ export type ClientMessage =
   | { type: 'search'; pane: PaneId; id: string; query: SearchQuery }
   | { type: 'stopSearch'; id: string }
   /** Show `entryId` in `pane`: go to where it is, with the cursor on it. */
-  | { type: 'reveal'; pane: PaneId; location: PaneLocation; entryId: string };
+  | { type: 'reveal'; pane: PaneId; location: PaneLocation; entryId: string }
+  /** The answer to `allocate`: what to allocate with, or nothing for Cancel. */
+  | { type: 'allocated'; id: string; spec?: DatasetSpec };
 
 /**
  * Whether a message is work the user is waiting for, and so should be shown as
@@ -368,7 +382,9 @@ export type ClientMessage =
 export function reportsProgress(type: ClientMessage['type']): boolean {
   // A search reports its own progress in its dialog, for as long as it runs;
   // the pointer would say the whole panel is busy the whole time.
-  return type !== 'cursor' && type !== 'search' && type !== 'stopSearch';
+  // An answer to a dialog the host asked for is part of work already shown as
+  // under way — the copy that asked.
+  return type !== 'cursor' && type !== 'search' && type !== 'stopSearch' && type !== 'allocated';
 }
 
 /** Two locations are the same place when they agree on world, profile and path. */

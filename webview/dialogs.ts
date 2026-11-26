@@ -327,16 +327,24 @@ export function transferDialog(
  */
 export function datasetDialog(
   suggestedName: string,
+  /**
+   * For a copy that is about to allocate a data set for a file: the shape it
+   * worked out, and why it is asking. The name is then the copy's, and fixed.
+   */
+  forCopy?: { spec: DatasetSpec; note: string },
 ): Promise<{ name: string; spec: DatasetSpec } | undefined> {
   return modal<{ name: string; spec: DatasetSpec }>((resolve) => {
     const box = document.createElement('form');
     box.className = 'alloc';
     box.innerHTML = `
-      <div class="mh">Allocate dataset<span>F7</span></div>
+      <div class="mh">${forCopy ? 'Allocate for the copy' : 'Allocate dataset'}<span>${forCopy ? 'F5' : 'F7'}</span></div>
       <div class="mb">
+        ${forCopy ? `<p class="hint">${escapeHtml(forCopy.note)}</p>` : ''}
         <label class="row"><span>Name</span>
-          <input class="field" name="name" spellcheck="false" autocapitalize="off"></label>
-        <p class="hint">As in TSO: without a leading apostrophe your user id goes in front as the first qualifier.</p>
+          <input class="field" name="name" spellcheck="false" autocapitalize="off"${forCopy ? ' readonly' : ''}></label>
+        ${forCopy
+          ? '<p class="hint">Cancel leaves this file out of the copy; the rest goes on.</p>'
+          : '<p class="hint">As in TSO: without a leading apostrophe your user id goes in front as the first qualifier.</p>'}
         <label class="row"><span>Like existing</span>
           <input class="field" name="like" spellcheck="false" placeholder="LIKE — empty: use the fields below"></label>
         <div class="attrs">
@@ -373,7 +381,7 @@ export function datasetDialog(
       </div>
       <div class="mf">
         <button type="button" class="btn" data-cancel>Cancel</button>
-        <button type="submit" class="btn pri">Allocate</button>
+        <button type="submit" class="btn pri">${forCopy ? 'Allocate and copy' : 'Allocate'}</button>
       </div>`;
 
     const form = box as HTMLFormElement;
@@ -387,6 +395,17 @@ export function datasetDialog(
     field('secondary').value = '5';
     field('dirblk').value = '20';
     applyTemplate('fb80');
+    if (forCopy) {
+      const { spec } = forCopy;
+      (form.querySelector(`input[name="type"][value="${spec.type}"]`) as HTMLInputElement).checked = true;
+      (form.querySelector(`input[name="alcunit"][value="${spec.alcunit}"]`) as HTMLInputElement).checked = true;
+      field('recfm').value = spec.recfm;
+      field('lrecl').value = String(spec.lrecl);
+      field('blksize').value = spec.blksize ? String(spec.blksize) : '';
+      field('primary').value = String(spec.primary);
+      field('secondary').value = String(spec.secondary);
+      template.value = 'custom';
+    }
     syncType();
 
     function applyTemplate(id: string): void {

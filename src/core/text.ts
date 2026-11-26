@@ -175,7 +175,7 @@ class RecordFit {
   private close(): string {
     if (this.length > this.lrecl && this.longLines === 'abort') {
       throw new UserFacingError(
-        `Line ${this.number} is ${this.length} characters, but the destination has LRECL ${this.lrecl}.`,
+        `Line ${this.number} is ${this.length} characters, but a record in the destination holds ${this.lrecl}.`,
         'Choose Wrap or Truncate in the transfer dialog, or allocate the dataset with a larger LRECL.',
       );
     }
@@ -186,4 +186,53 @@ class RecordFit {
     this.number += 1;
     return record;
   }
+}
+
+/**
+ * How long the lines of `source` are, counted the way `RecordFitter` counts
+ * them — the same breaks, the same characters — so a data set shaped by this
+ * takes the file without a line to wrap. Undefined for something with a NUL
+ * in it, which is not text whatever its name says.
+ */
+export async function measureText(
+  source: AsyncIterable<Buffer>, signal?: AbortSignal,
+): Promise<{ longest: number; lines: number; bytes: number } | undefined> {
+  const decoder = new StringDecoder('utf8');
+  let longest = 0;
+  let lines = 0;
+  let bytes = 0;
+  let current = 0;
+  let open = false;
+  let afterCr = false;
+  const take = (text: string): void => {
+    for (let i = 0; i < text.length; i += 1) {
+      const c = text.charCodeAt(i);
+      if (c === 0x0a && afterCr) {
+        afterCr = false;
+        continue;
+      }
+      afterCr = c === 0x0d;
+      if (c === 0x0a || c === 0x0d) {
+        longest = Math.max(longest, current);
+        lines += 1;
+        current = 0;
+        open = false;
+      } else {
+        current += 1;
+        open = true;
+      }
+    }
+  };
+  for await (const chunk of source) {
+    signal?.throwIfAborted();
+    if (chunk.includes(0)) return undefined;
+    bytes += chunk.length;
+    take(decoder.write(chunk));
+  }
+  take(decoder.end());
+  if (open) {
+    longest = Math.max(longest, current);
+    lines += 1;
+  }
+  return { longest, lines, bytes };
 }
