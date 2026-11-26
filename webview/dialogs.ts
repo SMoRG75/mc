@@ -245,6 +245,51 @@ export function favouritesDialog(
   });
 }
 
+export type HistoryChoice = { type: 'pick'; line: string } | { type: 'clear' };
+
+/**
+ * `history` on the command line: the commands kept, newest first. The one
+ * picked goes on the command line rather than running at once — it may be a
+ * console command, and it is nearly always one to change a little first.
+ */
+export function historyDialog(lines: string[]): Promise<HistoryChoice | undefined> {
+  return modal<HistoryChoice>((resolve) => {
+    const box = document.createElement('div');
+    box.className = 'favs';
+    box.innerHTML = `
+      <div class="mh">Command history<span>history</span></div>
+      <div class="mb">
+        ${lines.length === 0
+    ? '<p class="hint flush">Nothing kept yet. Commands you run on the command line turn up here, and ↑ and ↓ there go through them. <code>mc.commandLine.historySize</code> says how many are kept.</p>'
+    : `<div class="favlist">${lines.map((line, index) => `
+            <div class="fav">
+              <button type="button" class="favgo" data-pick="${index}"><b>${escapeHtml(line)}</b></button>
+            </div>`).join('')}</div>
+        <p class="hint flush">Enter puts the command on the command line, to run or change first. ↑ and ↓ move in the list.</p>`}
+      </div>
+      <div class="mf">
+        ${lines.length > 0 ? '<button type="button" class="btn" data-clear>Clear history</button>' : ''}
+        <button type="button" class="btn pri" data-cancel>Close</button>
+      </div>`;
+
+    const picks = [...box.querySelectorAll<HTMLButtonElement>('[data-pick]')];
+    picks.forEach((button, index) => {
+      button.addEventListener('click', () => resolve({ type: 'pick', line: lines[index] ?? '' }));
+      button.addEventListener('keydown', (event) => {
+        const to = event.key === 'ArrowDown' ? index + 1 : event.key === 'ArrowUp' ? index - 1 : -1;
+        if (to < 0 || to >= picks.length) return;
+        event.preventDefault();
+        picks[to]?.focus();
+      });
+    });
+    box.querySelector('[data-clear]')?.addEventListener('click', () => resolve({ type: 'clear' }));
+    box.querySelector('[data-cancel]')?.addEventListener('click', () => resolve(undefined));
+    // The newest is what is wanted most often, so the keyboard starts there.
+    queueMicrotask(() => picks[0]?.focus());
+    return box;
+  });
+}
+
 /** `LPAR1 · JES · owner=SANJ` — enough to tell two saved views apart. */
 function describeLocation(location: PaneLocation): string {
   const world = { local: 'Local', ds: 'DS', uss: 'USS', jes: 'JES' }[location.kind];

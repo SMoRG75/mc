@@ -146,6 +146,8 @@ export const SHORTCUTS: readonly {
       ['submit <name>', 'Submit that row'],
       ['recall <name>', 'Recall a migrated data set — Enter on one asks'],
       ['refresh', 'Same as F2'],
+      ['↑ / ↓', 'Back and forth through earlier commands, kept between sessions'],
+      ['history', 'List earlier commands to pick one — history clear forgets them'],
       ['tso <command>', 'Run a TSO command; the answer is in the Output panel'],
       ['/<command>', 'Run a console command, as in SDSF — or console <command>'],
     ],

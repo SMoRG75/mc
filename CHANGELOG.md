@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **The command line remembers.** Commands are kept between sessions, each
+  once, where it was last used: `↑` and `↓` go back and forth through them as
+  in a shell, and `history` lists them newest first, to put one on the
+  command line to run or change. `history clear` forgets them. How many are
+  kept is `mc.commandLine.historySize`, 25 to begin with; 0 keeps none.
 - **`cd` in a DS pane reads names as ISPF would.** A PDS lists its members,
   `DSN(MEMBER)` opens the PDS on that member, a level such as `IBMUSER.TEST`
   that is no data set lists `IBMUSER.TEST.*`, and a sequential or migrated

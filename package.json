@@ -429,6 +429,13 @@
           "default": "info",
           "markdownDescription": "How much Mainframe Commander writes to its channel in the Output panel (**View → Output → Mainframe Commander**, or the *Mainframe Commander: Show Log* command). Takes effect at once."
         },
+        "mc.commandLine.historySize": {
+          "type": "number",
+          "default": 25,
+          "minimum": 0,
+          "maximum": 1000,
+          "markdownDescription": "How many commands the command line remembers between sessions. `↑` and `↓` on the command line go back and forth through them, and `history` lists them to pick from. `0` remembers none and forgets the ones kept so far."
+        },
         "mc.list.pageSize": {
           "type": "number",
           "default": 1000,

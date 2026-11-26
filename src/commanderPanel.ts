@@ -6,6 +6,7 @@ import {
   type PaneLocation, type SearchHitDto, type SearchQuery, type TransferJobDto, type TransferOptions,
 } from './shared/protocol';
 import type { Entry, NewFile, PaneProvider, ProviderRegistry } from './core/provider';
+import { asHistory, trimmed, withCommand } from './shared/commandHistory';
 import { TransferQueue, type TransferRequest } from './core/transferQueue';
 import { planCopy, removeMovedFolders, type ConflictAnswer, type MovedFolder } from './core/treeCopy';
 import { search } from './core/search';
@@ -30,6 +31,8 @@ const VIEW_TYPE = 'mainframeCommander';
  * which is a different kind of thing and belongs in a memento.
  */
 const REMEMBERED_PANES = 'panes.last';
+/** Global state, like the panes: the commands are the user's, not the workspace's. */
+const COMMAND_HISTORY = 'commandLine.history';
 
 /** How often a running search sends what it has found to the dialog. */
 const SEARCH_REPORT_MS = 150;
@@ -103,6 +106,8 @@ export class CommanderPanel {
    * normal when the last of them is done, not when the first one is.
    */
   private working = 0;
+  /** The command line's history, oldest first, as kept in global state. */
+  private commandHistory: string[];
   /** Allocation dialogs the webview is showing for a copy, by the id sent with them. */
   private readonly allocations = new Map<string, (spec: DatasetSpec | undefined) => void>();
 
@@ -154,6 +159,7 @@ export class CommanderPanel {
     private readonly providers: ProviderRegistry,
     private readonly sessions: SessionManager,
   ) {
+    this.commandHistory = trimmed(asHistory(context.globalState.get(COMMAND_HISTORY)), settings.commandHistorySize());
     const remembered = asRememberedPanes(context.globalState.get(REMEMBERED_PANES));
     const restore = (pane: PaneId): PaneState => {
       const location = settings.startLocation(pane, remembered);
@@ -208,6 +214,9 @@ export class CommanderPanel {
         if (event.affectsConfiguration('mc.theme')) {
           this.post({ type: 'theme', theme: settings.theme() });
         }
+        if (event.affectsConfiguration('mc.commandLine.historySize')) {
+          this.setCommandHistory(trimmed(this.commandHistory, settings.commandHistorySize()));
+        }
       }),
       panel.onDidDispose(() => this.dispose()),
     );
@@ -246,6 +255,7 @@ export class CommanderPanel {
             defaults: settings.transferDefaults(),
             codepages: settings.codepages(),
             favourites: settings.favourites(),
+            commandHistory: this.commandHistory,
           });
           this.post({ type: 'focus' });
           await Promise.all([this.refresh('left'), this.refresh('right')]);
@@ -351,6 +361,9 @@ export class CommanderPanel {
         }
 
         case 'commandLine':
+          // Kept before it runs: a command that failed is the one most worth
+          // getting back to correct.
+          this.setCommandHistory(withCommand(this.commandHistory, msg.line, settings.commandHistorySize()));
           await this.runCommandLine(msg.pane, msg.line);
           break;
 
@@ -495,6 +508,20 @@ export class CommanderPanel {
       state.cursor = entryId;
       this.rememberPanes();
     }
+  }
+
+  /**
+   * Keeps the command line's history and tells the webview. Written at once,
+   * as the panes are: VS Code is usually closed with the panel still open.
+   */
+  private setCommandHistory(lines: string[]): void {
+    const changed = lines.length !== this.commandHistory.length
+      || lines.some((line, i) => line !== this.commandHistory[i]);
+    this.commandHistory = lines;
+    if (changed) void this.context.globalState.update(COMMAND_HISTORY, lines.length > 0 ? lines : undefined);
+    // Always: the webview has already put the line in its own copy, which
+    // this corrects to the size the setting allows — none at all for 0.
+    this.post({ type: 'commandHistory', lines });
   }
 
   private rememberPanes(): void {
@@ -939,6 +966,16 @@ export class CommanderPanel {
       case 'refresh':
         await this.refresh(pane);
         return;
+      case 'history':
+        if (!argument) {
+          this.post({ type: 'showHistory' });
+          return;
+        }
+        if (argument.toLowerCase() !== 'clear') {
+          throw new UserFacingError(`'history ${argument}' is not a history command.`, '`history` lists the commands kept; `history clear` forgets them.');
+        }
+        this.setCommandHistory([]);
+        return;
       case 'recall':
       case 'hrecall': {
         // TSO's name for it works too, since that is what the fingers know.
@@ -960,7 +997,7 @@ export class CommanderPanel {
         await this.runConsole(pane, argument, line.trim());
         return;
       default:
-        throw new Error(`Unknown command '${verb}'. Known commands: cd, submit, recall, refresh, tso, console (or /).`);
+        throw new Error(`Unknown command '${verb}'. Known commands: cd, submit, recall, refresh, history, tso, console (or /).`);
     }
   }
 

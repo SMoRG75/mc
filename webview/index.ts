@@ -5,8 +5,9 @@ import type {
 import { Pane } from './pane';
 import { Dispatcher, type Action } from './keymap';
 import {
-  datasetDialog, favouritesDialog, filterDialog, helpDialog, modalOpen, prompt, transferDialog,
+  datasetDialog, favouritesDialog, filterDialog, helpDialog, historyDialog, modalOpen, prompt, transferDialog,
 } from './dialogs';
+import { withCommand } from '../src/shared/commandHistory';
 import { setHostWorking, setTransfersRunning } from './progress';
 import { searchDialog, searchUpdate } from './search';
 import { send } from './vscode';
@@ -38,6 +39,11 @@ class App {
   private cursorTimer = 0;
 
   private readonly commandInput = document.createElement('input');
+  /** The commands kept, oldest first, and where ↑/↓ stand in them: `length` is the line being typed. */
+  private history: string[] = [];
+  private historyAt = 0;
+  /** What was on the line before the first ↑, for ↓ to come back to. */
+  private draft = '';
   private readonly promptLabel = document.createElement('span');
   private readonly statusBar = document.createElement('div');
   private readonly dispatcher = new Dispatcher((action) => void this.run(action));
@@ -120,14 +126,56 @@ class App {
     this.commandInput.spellcheck = false;
     this.commandInput.addEventListener('keydown', (event) => {
       if (event.key === 'Enter') {
-        send({ type: 'commandLine', pane: this.active, line: this.commandInput.value });
+        const line = this.commandInput.value;
+        // Here as well as at the host, so ↑ straight after Enter already has it.
+        this.setCommandHistory(withCommand(this.history, line, Infinity));
+        send({ type: 'commandLine', pane: this.active, line });
         this.commandInput.value = '';
       } else if (event.key === 'Escape') {
         this.commandInput.blur();
+      } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        event.preventDefault();
+        this.browseHistory(event.key === 'ArrowUp' ? -1 : 1);
       }
     });
+    // Typing makes what is on the line the thing to come back to with ↓.
+    this.commandInput.addEventListener('input', () => { this.historyAt = this.history.length; });
     row.append(this.promptLabel, this.commandInput);
     return row;
+  }
+
+  /**
+   * ↑ and ↓ on the command line, as in a shell: back through the commands kept,
+   * and forward again to whatever was being typed before the first ↑.
+   */
+  private browseHistory(step: -1 | 1): void {
+    const next = this.historyAt + step;
+    if (next < 0 || next > this.history.length) return;
+    if (this.historyAt === this.history.length) this.draft = this.commandInput.value;
+    this.historyAt = next;
+    this.putOnCommandLine(next === this.history.length ? this.draft : this.history[next] ?? '');
+  }
+
+  private setCommandHistory(lines: string[]): void {
+    this.history = lines;
+    this.historyAt = lines.length;
+  }
+
+  private putOnCommandLine(line: string): void {
+    this.commandInput.value = line;
+    this.commandInput.focus();
+    this.commandInput.setSelectionRange(line.length, line.length);
+  }
+
+  /** `history`: the commands kept, newest first; the one picked goes on the line to run or change. */
+  private async showHistory(): Promise<void> {
+    const choice = await historyDialog([...this.history].reverse());
+    if (choice?.type === 'clear') {
+      send({ type: 'commandLine', pane: this.active, line: 'history clear' });
+    } else if (choice?.type === 'pick') {
+      this.historyAt = this.history.length;
+      this.putOnCommandLine(choice.line);
+    }
   }
 
   private fkeyBar(): HTMLElement {
@@ -157,6 +205,13 @@ class App {
         this.profiles = message.profiles;
         for (const pane of ['left', 'right'] as PaneId[]) this.panes[pane].setProfiles(this.profiles);
         this.setFavourites(message.favourites);
+        this.setCommandHistory(message.commandHistory);
+        break;
+      case 'commandHistory':
+        this.setCommandHistory(message.lines);
+        break;
+      case 'showHistory':
+        void this.showHistory();
         break;
       case 'favourites':
         this.setFavourites(message.favourites);

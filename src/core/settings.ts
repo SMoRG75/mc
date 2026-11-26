@@ -53,6 +53,11 @@ export const settings = {
   jesRefreshSeconds: (): number => settings.get('jes.autoRefreshSeconds', 10),
   ebcdicRecordLength: (): number => settings.get('view.ebcdicRecordLength', 80),
   logLevel: (): LogLevel => settings.get('log.level', 'info'),
+  /** How many command lines are kept between sessions; 0 keeps none. */
+  commandHistorySize: (): number => {
+    const value = Number(settings.get<unknown>('commandLine.historySize', 25));
+    return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 25;
+  },
 
   /** Checked rather than cast: the value ends up in the page's markup. */
   theme: (): Theme => {

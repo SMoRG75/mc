@@ -271,7 +271,13 @@ export type HostMessage =
     /** What the codepage picker in the F5 dialog offers. */
     codepages: string[];
     favourites: FavouriteDto[];
+    /** The command line's history, oldest first. */
+    commandHistory: string[];
   }
+  /** The command line's history changed: a command, `history clear`, or its size setting. */
+  | { type: 'commandHistory'; lines: string[] }
+  /** `history` on the command line: list the commands kept, to pick one. */
+  | { type: 'showHistory' }
   | { type: 'listing'; pane: PaneId; listing: ListingDto }
   /** The saved views changed — by Ctrl+D, or by an edit to `mc.favourites`. */
   | { type: 'favourites'; favourites: FavouriteDto[] }
