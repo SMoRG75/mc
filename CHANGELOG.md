@@ -9,7 +9,8 @@
   kept is `mc.commandLine.historySize`, 25 to begin with; 0 keeps none.
 - **`cd` in a DS pane reads names as ISPF would.** A PDS lists its members,
   `DSN(MEMBER)` opens the PDS on that member, a level such as `IBMUSER.TEST`
-  that is no data set lists `IBMUSER.TEST.*`, and a sequential or migrated
+  that is no data set lists `IBMUSER.TEST.*` — a name with nothing at it or
+  under it is refused, and the pane stays put — and a sequential or migrated
   data set is shown in its level with the cursor on it. `..` goes up and
   TSO's apostrophes are dropped. Before, everything without a wildcard was
   listed as a PDS, and `..` and `'NAME'` went to z/OSMF as data set names.

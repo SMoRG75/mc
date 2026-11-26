@@ -72,6 +72,18 @@ test('cd to a level that is no data set lists what is under it', async () => {
   }
 });
 
+test('cd to a name with nothing at it or under it is refused, rather than an empty level', async () => {
+  const host = await zosmf();
+  try {
+    await assert.rejects(host.ds.resolve(at('USER.*'), 'hej.du'),
+      (err: unknown) => err instanceof UserFacingError && /no data set HEJ\.DU, and nothing is cataloged under it/.test(err.message));
+    // A level with something under it is still fine, though the name itself is no data set.
+    assert.deepEqual(await host.ds.resolve(at(''), 'user.gen'), { location: at('USER.GEN.*') });
+  } finally {
+    host.close();
+  }
+});
+
 test('cd to a sequential or migrated data set stands on it in its level', async () => {
   const host = await zosmf();
   try {

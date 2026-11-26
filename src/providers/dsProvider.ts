@@ -292,15 +292,24 @@ export class DsProvider implements PaneProvider {
     }
 
     const dsname = datasetName(`'${name}'`, '');
-    let found: ZosmfDataSet | undefined;
+    let first: ZosmfDataSet | undefined;
     try {
-      found = await this.attributes(await this.sessions.host(this.kind, loc.profile), dsname);
+      first = await this.firstAt(await this.sessions.host(this.kind, loc.profile), dsname);
     } catch (err) {
       if (err instanceof CredentialsRefused) throw err;
       // Not knowing is no reason to refuse: listing it as a PDS, as before,
       // at least puts z/OSMF's own answer in front of the user.
       return { location: { ...loc, path: dsname } };
     }
+    if (!first) {
+      // No data set by that name and none under it: a typing mistake far more
+      // often than a level worth standing in empty, so the pane stays put.
+      throw new UserFacingError(
+        `There is no data set ${dsname}, and nothing is cataloged under it.`,
+        'Check the name. A filter such as IBMUSER.* lists what there is.',
+      );
+    }
+    const found = first.dsname?.toUpperCase() === dsname ? first : undefined;
     if (found && isPartitioned(found.dsorg) && !isMigrated(found)) {
       return { location: { ...loc, path: dsname } };
     }
@@ -688,11 +697,16 @@ export class DsProvider implements PaneProvider {
    * order, so if it is there it comes first, and one entry is all it takes to
    * tell — which also keeps a high-level qualifier from listing everything.
    */
-  private async attributes({ session, api }: ZosHost, dsname: string): Promise<ZosmfDataSet | undefined> {
+  private async attributes(host: ZosHost, dsname: string): Promise<ZosmfDataSet | undefined> {
+    const first = await this.firstAt(host, dsname);
+    return first?.dsname?.toUpperCase() === dsname.toUpperCase() ? first : undefined;
+  }
+
+  /** The first data set at the level `dsname` — itself, or the first under it — or none. */
+  private async firstAt({ session, api }: ZosHost, dsname: string): Promise<ZosmfDataSet | undefined> {
     const response = await this.sessions.fileService(session, () =>
       api.List.dataSet(session, dsname, { attributes: true, maxLength: 1 }));
-    const first = ((response.apiResponse?.items ?? []) as ZosmfDataSet[])[0];
-    return first?.dsname?.toUpperCase() === dsname.toUpperCase() ? first : undefined;
+    return ((response.apiResponse?.items ?? []) as ZosmfDataSet[])[0];
   }
 }
 
