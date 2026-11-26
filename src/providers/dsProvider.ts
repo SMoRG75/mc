@@ -6,7 +6,9 @@ import type { AbstractSession } from '@zowe/imperative';
 import type {
   Capabilities, ColumnDef, DatasetSpec, PaneLocation, TransferOptions,
 } from '../shared/protocol';
-import type { Entry, FolderShape, Listing, ListOptions, PaneProvider, SourceItem } from '../core/provider';
+import type {
+  Destination, Entry, FolderShape, Listing, ListOptions, PaneProvider, SourceItem,
+} from '../core/provider';
 import type { SessionManager } from '../zowe/sessions';
 import { describeError, UserFacingError } from '../core/errors';
 import { log } from '../core/log';
@@ -245,6 +247,64 @@ export class DsProvider implements PaneProvider {
     // Inside a PDS: go back to the filter that would have shown it.
     const cut = loc.path.lastIndexOf('.');
     return { ...loc, path: cut < 0 ? '*' : `${loc.path.slice(0, cut)}.*` };
+  }
+
+  /**
+   * `cd`, reading a name the way someone used to ISPF types it.
+   *
+   * Only a name with a wildcard is a filter. Anything else is looked up, since
+   * the name alone does not say what it is: a PDS is gone into; a sequential,
+   * VSAM or migrated data set is shown in the level it is in, with the cursor
+   * on it, where Enter does the right thing with it; and a name that is no
+   * data set at all — `IBMUSER`, `IBMUSER.TEST` — is the level of qualifiers
+   * it was meant as. `DSN(MEMBER)` opens the PDS on that member, `..` goes up,
+   * and apostrophes are dropped: TSO uses them to mean the whole name, and
+   * here every name is whole.
+   */
+  async resolve(loc: PaneLocation, argument: string): Promise<Destination> {
+    const typed = argument.trim();
+    if (!typed || typed === '/') return { location: { ...loc, path: '' } };
+    if (typed === '..') return { location: this.parent(loc) ?? loc };
+    const name = typed.replace(/^'/, '').replace(/'$/, '').trim().toUpperCase();
+
+    if (isFilter(name)) {
+      if (!/[^*%.]/.test(name)) {
+        throw new UserFacingError(
+          `'${name}' would list the whole catalog, which z/OSMF refuses.`,
+          'Start the filter with at least part of a qualifier, as in IBMUSER.* or SYS1.PROC*.',
+        );
+      }
+      return { location: { ...loc, path: name } };
+    }
+
+    const member = /^([^()]+)\(([^()]*)\)$/.exec(name);
+    if (member) {
+      const [, library = '', wanted = ''] = member;
+      const dsname = datasetName(`'${library}'`, '');
+      if (!/^[A-Z$#@][A-Z0-9$#@]{0,7}$/.test(wanted.trim())) {
+        throw new UserFacingError(
+          `'${wanted}' is not a valid member name.`,
+          'A member name is 1-8 characters (A-Z, 0-9, @ # $), not starting with a digit.',
+        );
+      }
+      return { location: { ...loc, path: dsname }, cursor: `${dsname}(${wanted.trim()})` };
+    }
+
+    const dsname = datasetName(`'${name}'`, '');
+    let found: ZosmfDataSet | undefined;
+    try {
+      found = await this.attributes(await this.sessions.host(this.kind, loc.profile), dsname);
+    } catch {
+      // Not knowing is no reason to refuse: listing it as a PDS, as before,
+      // at least puts z/OSMF's own answer in front of the user.
+      return { location: { ...loc, path: dsname } };
+    }
+    if (found && isPartitioned(found.dsorg) && !isMigrated(found)) {
+      return { location: { ...loc, path: dsname } };
+    }
+    const cut = dsname.lastIndexOf('.');
+    if (!found || cut < 0) return { location: { ...loc, path: `${dsname}.*` } };
+    return { location: { ...loc, path: `${dsname.slice(0, cut)}.*` }, cursor: dsname };
   }
 
   enter(loc: PaneLocation, entry: Entry): PaneLocation | undefined {
@@ -556,10 +616,19 @@ export class DsProvider implements PaneProvider {
     return ids;
   }
 
+  /**
+   * The one data set called `dsname`, or undefined when there is none.
+   *
+   * A name asked for is a level: `IBMUSER.TEST` lists `IBMUSER.TEST.JCL` too,
+   * whether or not `IBMUSER.TEST` itself is there. The catalog is in name
+   * order, so if it is there it comes first, and one entry is all it takes to
+   * tell — which also keeps a high-level qualifier from listing everything.
+   */
   private async attributes({ session, api }: ZosHost, dsname: string): Promise<ZosmfDataSet | undefined> {
     const response = await this.sessions.fileService(session, () =>
-      api.List.dataSet(session, dsname, { attributes: true }));
-    return ((response.apiResponse?.items ?? []) as ZosmfDataSet[])[0];
+      api.List.dataSet(session, dsname, { attributes: true, maxLength: 1 }));
+    const first = ((response.apiResponse?.items ?? []) as ZosmfDataSet[])[0];
+    return first?.dsname?.toUpperCase() === dsname.toUpperCase() ? first : undefined;
   }
 }
 
@@ -572,6 +641,14 @@ function explainListFailure(err: unknown, filter: string): UserFacingError {
   const { message, detail } = describeError(err);
   const haystack = `${message}\n${detail ?? ''}`;
 
+  if (/Invalid DSname level/i.test(haystack)) {
+    return new UserFacingError(
+      `'${filter}' is not a filter z/OSMF accepts.`,
+      'A filter has to start with at least part of a qualifier, as in IBMUSER.* or SYS1.PROC* '
+      + '— one of wildcards only would list the whole catalog.\n\n'
+      + `${message}\n${detail ?? ''}`.trim(),
+    );
+  }
   if (!/LMDINIT|LMDLIST|ISPF|TSO Prompt|IKJ566/i.test(haystack)) {
     return new UserFacingError(`Could not list '${filter}'.`, `${message}\n${detail ?? ''}`.trim());
   }

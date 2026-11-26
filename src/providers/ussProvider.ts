@@ -1,6 +1,6 @@
 import type { Readable, Writable } from 'node:stream';
 import type { Capabilities, ColumnDef, PaneLocation, TransferOptions } from '../shared/protocol';
-import type { Entry, Listing, ListOptions, PaneProvider, SourceItem } from '../core/provider';
+import type { Destination, Entry, Listing, ListOptions, PaneProvider, SourceItem } from '../core/provider';
 import type { SessionManager } from '../zowe/sessions';
 import type { ZosHost } from '../zowe/zosApi';
 import { pacedDownload, pacedUpload } from '../zowe/flow';
@@ -98,12 +98,14 @@ export class UssProvider implements PaneProvider {
   }
 
   /** `cd /u`, `cd u`, `cd ../tmp` and a bare `cd` for the root. */
-  resolve(loc: PaneLocation, argument: string): PaneLocation {
+  resolve(loc: PaneLocation, argument: string): Destination {
     const target = argument.trim();
-    if (!target) return { ...loc, path: '/' };
+    if (!target) return { location: { ...loc, path: '/' } };
     return {
-      ...loc,
-      path: normalize(target.startsWith('/') ? target : join(loc.path || '/', target)),
+      location: {
+        ...loc,
+        path: normalize(target.startsWith('/') ? target : join(loc.path || '/', target)),
+      },
     };
   }
 

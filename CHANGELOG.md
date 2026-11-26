@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **`cd` in a DS pane reads names as ISPF would.** A PDS lists its members,
+  `DSN(MEMBER)` opens the PDS on that member, a level such as `IBMUSER.TEST`
+  that is no data set lists `IBMUSER.TEST.*`, and a sequential or migrated
+  data set is shown in its level with the cursor on it. `..` goes up and
+  TSO's apostrophes are dropped. Before, everything without a wildcard was
+  listed as a PDS, and `..` and `'NAME'` went to z/OSMF as data set names.
+  A filter of wildcards only, like `*`, is refused with a message that says
+  why, rather than one about migrated data sets.
+
 ## 1.2.0 — 2026-11-10
 
 A second way in: RSE API profiles beside the z/OSMF ones, for DS, USS, JES

@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Capabilities, ColumnDef, PaneLocation, TransferOptions } from '../shared/protocol';
-import type { Entry, Listing, ListOptions, PaneProvider, SourceItem } from '../core/provider';
+import type { Destination, Entry, Listing, ListOptions, PaneProvider, SourceItem } from '../core/provider';
 
 interface LocalRef { fullPath: string; isDirectory: boolean }
 
@@ -87,10 +87,10 @@ export class LocalProvider implements PaneProvider {
   }
 
   /** `path.resolve` already knows about drive letters, UNC paths and `..`. */
-  resolve(loc: PaneLocation, argument: string): PaneLocation {
+  resolve(loc: PaneLocation, argument: string): Destination {
     const target = argument.trim();
-    if (!target) return loc;
-    return { ...loc, path: path.resolve(loc.path || process.cwd(), target) };
+    if (!target) return { location: loc };
+    return { location: { ...loc, path: path.resolve(loc.path || process.cwd(), target) } };
   }
 
   describe(_loc: PaneLocation, entry: Entry): SourceItem {

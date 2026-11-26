@@ -889,9 +889,16 @@ export class CommanderPanel {
       case 'cd': {
         const provider = this.provider(pane);
         const from = this.panes[pane].location;
-        this.goTo(pane, provider.resolve
-          ? provider.resolve(from, argument)
-          : { ...from, path: argument });
+        const { location, cursor } = provider.resolve
+          ? await provider.resolve(from, argument)
+          : { location: { ...from, path: argument }, cursor: undefined };
+        this.goTo(pane, location);
+        if (cursor) {
+          // A member or a sequential data set: the listing it is in, standing on it.
+          const state = this.panes[pane];
+          state.restore = cursor;
+          state.cursor = cursor;
+        }
         await this.refresh(pane);
         return;
       }

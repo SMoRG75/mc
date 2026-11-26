@@ -69,6 +69,12 @@ export interface ListOptions {
   all?: boolean;
 }
 
+/** Where `cd` lands, and the entry id the cursor belongs on there, if one. */
+export interface Destination {
+  location: PaneLocation;
+  cursor?: string;
+}
+
 /** What `folder` is told about the folder a copy is about to fill. */
 export interface FolderShape {
   /**
@@ -110,8 +116,12 @@ export interface PaneProvider {
    * Only the provider knows whether its paths nest: USS and local disk join a
    * relative name onto the current directory, while a dataset filter or a JES
    * job filter is always absolute. Left out, `cd` replaces the path verbatim.
+   *
+   * It may have to ask the host: a data set name says nothing about whether it
+   * is a PDS to go into, something to stand on in a listing, or no data set
+   * at all but a level of qualifiers.
    */
-  resolve?(loc: PaneLocation, argument: string): PaneLocation;
+  resolve?(loc: PaneLocation, argument: string): Destination | Promise<Destination>;
 
   /**
    * Where the filter dialog's answers point. `values` is keyed by the field ids
