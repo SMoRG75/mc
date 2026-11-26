@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.3.0 — 2026-11-26
+
+Smaller things that make the day go easier: a command line that remembers,
+`cd` that reads a data set name the way ISPF does, and copies to MVS that
+fit the file. Besides that, a password the host has refused is never sent
+again, so an expired one cannot get the user revoked.
 
 - **The command line remembers.** Commands are kept between sessions, each
   once, where it was last used: `↑` and `↓` go back and forth through them as
@@ -35,6 +40,15 @@
   the user. The message says to set a new password, put it in the profile
   with `zowe config secure` and press F2; the new one is picked up then,
   where before mc kept the old one until the window was reloaded.
+- Built on Zowe SDK 8.43.0. The repository has a security policy
+  (`SECURITY.md`) and a user's guide at
+  [smorg75.github.io/mc/user-guide.html](https://smorg75.github.io/mc/user-guide.html).
+
+### Known limitations
+
+- Only a file from local disk is measured for a new data set. A folder still
+  becomes an FB 80 PDS/E, since one long line should not make a library of
+  JCL variable; a file from USS is not read twice to find out.
 
 ## 1.2.0 — 2026-11-10
 

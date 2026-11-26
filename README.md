@@ -355,7 +355,9 @@ Known limitations:
 
 1.1 did what 1.0 put off: TSO and console commands on the command line, and
 moving files and folders with F6. 1.2 adds RSE API profiles beside the z/OSMF
-ones, for everything but the console. What changed is in the
+ones, for everything but the console. 1.3 gives the command line a history,
+makes `cd` read data set names as ISPF does, shapes a new data set for the
+file copied into it, and never sends a refused password twice. What changed is in the
 [CHANGELOG](CHANGELOG.md); the designs of the two commands, and what was
 measured on a host for them, are in [docs/tso-commands.md](docs/tso-commands.md)
 and [docs/console-commands.md](docs/console-commands.md).
