@@ -10,7 +10,7 @@ import type {
   Destination, Entry, FolderShape, Listing, ListOptions, PaneProvider, SourceItem,
 } from '../core/provider';
 import type { SessionManager } from '../zowe/sessions';
-import { describeError, UserFacingError } from '../core/errors';
+import { CredentialsRefused, describeError, UserFacingError } from '../core/errors';
 import { log } from '../core/log';
 import { spooled } from '../core/spool';
 import { fitToRecordLength, RecordFitter, resolveMode } from '../core/text';
@@ -180,8 +180,9 @@ export class DsProvider implements PaneProvider {
         api.List.dataSet(session, filter, { attributes: true, ...cap }), signal);
       return { response, withAttributes: true };
     } catch (rich) {
-      // Skipped in the queue because the pane moved on: nothing failed.
-      if (signal.aborted) throw rich;
+      // Skipped in the queue because the pane moved on: nothing failed. And
+      // refused credentials are not tried again, here or anywhere.
+      if (signal.aborted || rich instanceof CredentialsRefused) throw rich;
       // Worth keeping even when the fallback works: the TSO services failing
       // here are the ones everything else then trips over.
       const { message, detail } = describeError(rich);
@@ -294,7 +295,8 @@ export class DsProvider implements PaneProvider {
     let found: ZosmfDataSet | undefined;
     try {
       found = await this.attributes(await this.sessions.host(this.kind, loc.profile), dsname);
-    } catch {
+    } catch (err) {
+      if (err instanceof CredentialsRefused) throw err;
       // Not knowing is no reason to refuse: listing it as a PDS, as before,
       // at least puts z/OSMF's own answer in front of the user.
       return { location: { ...loc, path: dsname } };
@@ -593,7 +595,11 @@ export class DsProvider implements PaneProvider {
     const deadline = Date.now() + patienceMs;
     for (;;) {
       await sleep(pollMs, undefined, { signal });
-      const now = await this.attributes(host, ref.dsname).catch(() => undefined);
+      const now = await this.attributes(host, ref.dsname).catch((err: unknown) => {
+        // A check that failed is asked again; a password that was refused is not.
+        if (err instanceof CredentialsRefused) throw err;
+        return undefined;
+      });
       // Gone altogether is not "back", but it is not worth waiting on either.
       if (now && !isMigrated(now)) return;
       if (Date.now() >= deadline) {

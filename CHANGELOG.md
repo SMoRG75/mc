@@ -10,6 +10,13 @@
   listed as a PDS, and `..` and `'NAME'` went to z/OSMF as data set names.
   A filter of wildcards only, like `*`, is refused with a message that says
   why, rather than one about migrated data sets.
+- **A refused password is not sent again.** The first 401 from z/OSMF or
+  RSE API stops every pane, transfer and command on that profile from
+  trying the same credentials, where a listing used to try twice and each
+  pane on its own — every attempt a failed logon, and enough of them revoke
+  the user. The message says to set a new password, put it in the profile
+  with `zowe config secure` and press F2; the new one is picked up then,
+  where before mc kept the old one until the window was reloaded.
 
 ## 1.2.0 — 2026-11-10
 

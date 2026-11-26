@@ -1,10 +1,11 @@
+import { createHash } from 'node:crypto';
 import { ProfileInfo, type AbstractSession, type IProfArgAttrs, type IProfAttrs } from '@zowe/imperative';
 import { PROFILE_TYPES, type PaneKind, type ProfileDto } from '../shared/protocol';
-import { UserFacingError } from '../core/errors';
+import { CredentialsRefused, describeError, isAuthFailure, UserFacingError } from '../core/errors';
 import { log } from '../core/log';
 import { Serializer } from '../core/serial';
 import { rseHost } from './rse';
-import { type ZosHost, zosmfHost } from './zosApi';
+import { type ZosApi, type ZosHost, zosmfHost } from './zosApi';
 
 const ZOSMF = 'zosmf';
 
@@ -31,6 +32,13 @@ export class SessionManager {
   private readonly fileServices = new Serializer();
   private readonly tsoCommands = new Serializer();
   private readonly consoleCommands = new Serializer();
+  /**
+   * Credentials a host has answered 401 to, by fingerprint. Nothing is sent
+   * with them again: each attempt is a failed logon, and a handful of those
+   * gets the user revoked. Credentials the profile is given instead are a
+   * new fingerprint, and go through as soon as they are there.
+   */
+  private readonly refused = new Set<string>();
 
   /**
    * Runs `call` — one z/OSMF file-service request that is not a transfer:
@@ -74,6 +82,15 @@ export class SessionManager {
   /** Re-reads zowe.config.json; call when the user edits their profiles. */
   invalidate(): void {
     log.debug('Zowe configuration changed; profiles will be read again.');
+    this.forget();
+  }
+
+  /**
+   * Drops every profile and session read so far, so the next request reads
+   * them again — credentials included, which live in the credential store
+   * where no change to zowe.config.json or the settings says they changed.
+   */
+  private forget(): void {
     this.info = undefined;
     this.sessions.clear();
     this.hosts.clear();
@@ -136,6 +153,58 @@ export class SessionManager {
   }
 
   private async createHost(kind: PaneKind, profileName: string): Promise<ZosHost> {
+    const { host, profile } = await this.connect(kind, profileName);
+    if (this.refused.has(fingerprint(host.session))) {
+      // Read again next time: the profile may have new ones by then.
+      this.forget();
+      throw refusal(host, profile);
+    }
+    return this.guarded(host, profile);
+  }
+
+  /**
+   * `host` with every request it makes watched for a 401. The first one marks
+   * its credentials as refused; after that, this host — which panes and
+   * transfers may still hold — fails at once without asking the host again.
+   */
+  private guarded(host: ZosHost, profile: string): ZosHost {
+    const print = fingerprint(host.session);
+    const run = async <T>(call: () => Promise<T>): Promise<T> => {
+      if (this.refused.has(print)) throw refusal(host, profile);
+      try {
+        return await call();
+      } catch (err) {
+        if (!isAuthFailure(err)) throw err;
+        if (!this.refused.has(print)) {
+          this.refused.add(print);
+          this.forget();
+          log.warn(`${through(host)} refused the credentials of profile '${profile}'; `
+            + 'nothing more is sent with them until the profile has others.');
+        }
+        throw refusal(host, profile, err);
+      }
+    };
+    const api = Object.fromEntries(Object.entries(host.api).map(([name, calls]) => [
+      name,
+      // The SDK's calls are static methods, which only a proxy sees.
+      new Proxy(calls as object, {
+        get(target, property, receiver) {
+          const value: unknown = Reflect.get(target, property, receiver);
+          return typeof value === 'function'
+            ? (...args: unknown[]) => run(() => value.apply(target, args) as Promise<unknown>)
+            : value;
+        },
+      }),
+    ])) as unknown as ZosApi;
+    return {
+      ...host,
+      api,
+      tso: (command) => run(() => host.tso(command)),
+      console: (command, write) => run(() => host.console(command, write)),
+    };
+  }
+
+  private async connect(kind: PaneKind, profileName: string): Promise<{ host: ZosHost; profile: string }> {
     const info = await this.profileInfo();
     const types = PROFILE_TYPES[kind];
     const attrs = profileName
@@ -145,14 +214,15 @@ export class SessionManager {
     // z/OSMF's own path, cache and all — which is also what tells the user
     // about a profile that is not there.
     if (!attrs || attrs.profType === ZOSMF) {
-      return zosmfHost(await this.session(attrs?.profName ?? profileName));
+      const profile = attrs?.profName ?? profileName;
+      return { host: zosmfHost(await this.session(profile)), profile };
     }
 
     const merged = info.mergeArgsForProfile(attrs, { getSecureVals: true });
     assertHasCredentials(merged.knownArgs, attrs.profName);
     const host = rseHost(attrs.profName, merged.knownArgs);
     logConnection(attrs.profName, host.session, 'RSE API');
-    return host;
+    return { host, profile: attrs.profName };
   }
 
   private async createSession(profileName: string): Promise<AbstractSession> {
@@ -209,6 +279,36 @@ function memo<T>(cache: Map<string, Promise<T>>, key: string, create: () => Prom
     if (cache.get(key) === made) cache.delete(key);
   });
   return made;
+}
+
+/**
+ * Who a session logs on as and with what, hashed: what tells refused
+ * credentials from the ones the user puts in the profile afterwards, without
+ * keeping a password anywhere it was not already.
+ */
+function fingerprint(session: AbstractSession): string {
+  const s = session.ISession;
+  const parts = [s.hostname, s.port, s.basePath, s.user, s.password, s.base64EncodedAuth, s.tokenValue, s.cert];
+  return createHash('sha256').update(JSON.stringify(parts.map((part) => part ?? null))).digest('hex');
+}
+
+function through(host: ZosHost): string {
+  return host.type === 'rse' ? 'RSE API' : 'z/OSMF';
+}
+
+function refusal(host: ZosHost, profile: string, cause?: unknown): CredentialsRefused {
+  const user = host.session.ISession.user;
+  const what = profile ? `profile '${profile}'` : 'the default profile';
+  const original = cause === undefined ? '' : `\n\n${describeError(cause).message}`;
+  return new CredentialsRefused(
+    user
+      ? `${through(host)} refused the password of ${user} (${what}).`
+      : `${through(host)} refused the credentials of ${what}.`,
+    'It is wrong or has expired. mc sends nothing more with it, since every attempt is a '
+    + 'failed logon and enough of them revoke the user. If it has expired, set a new one '
+    + 'where the system asks for it at logon — the z/OSMF web page or TSO — then put it in '
+    + 'the profile with `zowe config secure` and press F2.' + original,
+  );
 }
 
 /** Where, and as whom — never with what: the password and token stay out. */

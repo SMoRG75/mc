@@ -299,6 +299,7 @@ footer { color: var(--muted); font-size: 14px; border-top: 1px solid var(--line)
     <li><strong>F5 copies whole folders.</strong> A PDS to a folder on your PC, a folder of JCL into a new PDS, or a job's output to disk. Put the two panes on different connections and F5 copies straight from one LPAR to another.</li>
     <li><strong>The command line</strong> (<kbd>Ctrl+L</kbd>): <code>tso LISTCAT</code> runs a TSO command, <code>/D T</code> runs a console command as in SDSF, and <code>cd SYS1.PROCLIB</code> jumps straight there. In a DS pane <code>cd</code> takes a PDS, a member (<code>cd SYS1.PROCLIB(JES2)</code>), a level of qualifiers (<code>cd YOURUSER.TEST</code> lists <code>YOURUSER.TEST.*</code>), a filter, or <code>..</code>; a sequential data set is shown in its level with the cursor on it. Answers appear in the Output panel. <kbd>Esc</kbd> takes you back to the pane.</li>
     <li><strong>A DS pane starts on your own data sets</strong> (<code>YOURUSER.*</code>). Avoid a filter that is just <code>*</code>: it asks the mainframe to walk the whole catalog.</li>
+    <li><strong>A new password</strong> goes in the profile with <code>zowe config secure</code>; then press <kbd>F2</kbd>. Once the mainframe has refused a password, mc does not send it again, so a password that has expired cannot get your user revoked by repeated attempts.</li>
     <li><strong>When something goes wrong</strong>, <em>Mainframe Commander: Show Log</em> shows what happened. It is the thing to attach when you report a problem.</li>
   </ul>
 </section>

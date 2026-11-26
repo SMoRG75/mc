@@ -90,6 +90,25 @@ function tsoTrouble(described: { message: string; detail?: string }): { message:
   };
 }
 
+/**
+ * The host turned the credentials down: wrong, expired or revoked. Its own
+ * class so that nothing that falls back or tries again on a failure does so
+ * on this one — every attempt is another failed logon to RACF.
+ */
+export class CredentialsRefused extends UserFacingError {
+  constructor(message: string, detail?: string) {
+    super(message, detail);
+    this.name = 'CredentialsRefused';
+  }
+}
+
+/** z/OSMF or RSE API answered 401, however Imperative chose to report it. */
+export function isAuthFailure(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  const e = err as { errorCode?: unknown; message?: unknown };
+  return String(e.errorCode) === '401' || /status 401\b/.test(String(e.message ?? ''));
+}
+
 /** z/OSMF answered 404, however Imperative chose to report it. */
 export function isNotFound(err: unknown): boolean {
   const e = err as { errorCode?: unknown; message?: unknown };
