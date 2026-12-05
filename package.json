@@ -110,6 +110,14 @@
       {
         "command": "mc.key",
         "args": {
+          "key": "Alt+F3"
+        },
+        "key": "alt+f3",
+        "when": "activeWebviewPanelId == mainframeCommander"
+      },
+      {
+        "command": "mc.key",
+        "args": {
           "key": "F4"
         },
         "key": "f4",

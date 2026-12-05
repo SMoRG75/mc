@@ -13,6 +13,7 @@ import type { SessionManager } from '../zowe/sessions';
 import { CredentialsRefused, describeError, UserFacingError } from '../core/errors';
 import { log } from '../core/log';
 import { spooled } from '../core/spool';
+import { fixedRecords, lengthPrefixed, type Records } from '../core/records';
 import { fitToRecordLength, RecordFitter, resolveMode } from '../core/text';
 import { pacedDownload, pacedUpload } from '../zowe/flow';
 import type { ZosHost } from '../zowe/zosApi';
@@ -38,7 +39,7 @@ type DsRef =
     /** What a copy of it on another system is allocated from. */
     blksz?: string; spacu?: string; sizex?: string;
   }
-  | { kind: 'member'; dsname: string; member: string; lrecl?: string };
+  | { kind: 'member'; dsname: string; member: string; lrecl?: string; recfm?: string };
 
 const DATASET_COLUMNS: ColumnDef[] = [
   { id: 'name', title: 'Dataset', width: 40 },
@@ -215,7 +216,7 @@ export class DsProvider implements PaneProvider {
       // The LRECL is the PDS's, not the member's, and it is what Shift+F3 has to
       // split raw records on — so it travels with every member rather than
       // costing a second listing later.
-      ref: { kind: 'member', dsname, member: item.member, lrecl: attributes?.lrecl },
+      ref: { kind: 'member', dsname, member: item.member, lrecl: attributes?.lrecl, recfm: attributes?.recfm },
       dto: {
         id: `${dsname}(${item.member})`,
         name: item.member,
@@ -350,6 +351,35 @@ export class DsProvider implements PaneProvider {
   recordLength(_loc: PaneLocation, entry: Entry): number | undefined {
     const lrecl = Number((entry.ref as DsRef).lrecl);
     return Number.isFinite(lrecl) && lrecl > 0 ? lrecl : undefined;
+  }
+
+  recordFormat(_loc: PaneLocation, entry: Entry): string | undefined {
+    return (entry.ref as DsRef).recfm?.trim() || undefined;
+  }
+
+  /**
+   * Fixed-length records are read in binary and cut at the LRECL. Variable
+   * ones are read in z/OSMF's record mode, which puts each record's length in
+   * front of it; in binary they would come back end to end with nothing to
+   * say where one stops.
+   */
+  async readRecords(loc: PaneLocation, entry: Entry, signal: AbortSignal): Promise<Records> {
+    const ref = entry.ref as DsRef;
+    const recfm = ref.recfm?.trim().toUpperCase() ?? '';
+    const host = await this.sessions.host(this.kind, loc.profile);
+    signal.throwIfAborted();
+    if (recfm.startsWith('V')) {
+      if (host.type !== 'zosmf') {
+        throw new UserFacingError(
+          `${qualify(ref)} has variable-length records (RECFM=${recfm}), and RSE API cannot hand them over one by one.`,
+          "Only z/OSMF has a record mode that keeps each record's length with it. "
+          + 'A zosmf profile for the same system lays this data set out.',
+        );
+      }
+      return lengthPrefixed(await host.api.Get.dataSet(host.session, qualify(ref), { record: true }));
+    }
+    const raw = await host.api.Get.dataSet(host.session, qualify(ref), { binary: true });
+    return fixedRecords(raw, this.recordLength(loc, entry) ?? 80);
   }
 
   /**

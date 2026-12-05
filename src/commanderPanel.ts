@@ -11,6 +11,10 @@ import { TransferQueue, type TransferRequest } from './core/transferQueue';
 import { planCopy, removeMovedFolders, type ConflictAnswer, type MovedFolder } from './core/treeCopy';
 import { search } from './core/search';
 import { EditorBridge, type OpenMode } from './core/editorBridge';
+import { CopybookPanel } from './copybookPanel';
+import { parseCopybook, type Layout } from './core/copybook';
+import { isEbcdicCodepage, looksLikeText } from './core/ebcdic';
+import { fixedRecords, rdwRecords, type Records } from './core/records';
 import { CursorHistory } from './core/cursorHistory';
 import { describeError, UserFacingError } from './core/errors';
 import { log } from './core/log';
@@ -33,6 +37,17 @@ const VIEW_TYPE = 'mainframeCommander';
 const REMEMBERED_PANES = 'panes.last';
 /** Global state, like the panes: the commands are the user's, not the workspace's. */
 const COMMAND_HISTORY = 'commandLine.history';
+/** Which copybook Alt+F3 last laid each data set out with, by `copybookKey`. */
+const COPYBOOKS = 'copybooks.byData';
+/** How many of those are kept; the oldest go first. */
+const COPYBOOKS_KEPT = 200;
+
+/** Where a copybook was found, so Alt+F3 can find it again without the other pane. */
+interface CopybookRef {
+  location: PaneLocation;
+  entryId: string;
+  name: string;
+}
 
 /** How often a running search sends what it has found to the dialog. */
 const SEARCH_REPORT_MS = 150;
@@ -339,6 +354,10 @@ export class CommanderPanel {
 
         case 'submit':
           await this.submit(msg.pane, msg.entryIds);
+          break;
+
+        case 'viewCopybook':
+          await this.viewWithCopybook(msg.pane, msg.entryId, msg.copybookEntryId);
           break;
 
         case 'compare':
@@ -894,6 +913,163 @@ export class CommanderPanel {
   }
 
   /**
+   * Alt+F3: the records of the row under the cursor, laid out by a copybook.
+   *
+   * The copybook is the file under the cursor in the other pane — a member of
+   * the copy library, or a .cpy on disk — which is how F10 and F5 already read
+   * the two panes. Once it has been used for a data set it is remembered, so
+   * the next Alt+F3 on that data set needs nothing in the other pane.
+   */
+  private async viewWithCopybook(pane: PaneId, entryId: string, copybookEntryId: string | undefined): Promise<void> {
+    const location = this.panes[pane].location;
+    const provider = this.provider(pane);
+    const entry = this.entry(pane, entryId);
+    if (location.kind === 'jes') {
+      throw new UserFacingError(
+        'Spool output has no records for a copybook to lay out.',
+        'Alt+F3 is for a data set or a file whose records a copybook describes.',
+      );
+    }
+    if (entry.dto.kind === 'dir') {
+      throw new UserFacingError(`'${entry.dto.name}' is a folder. Alt+F3 lays out the records of a data set or a file.`);
+    }
+    if (provider.describe(location, entry).offline) {
+      throw new UserFacingError(
+        `'${entry.dto.name}' is migrated — recall it first.`,
+        'Enter on it offers to, and so does `recall` on the command line.',
+      );
+    }
+    const codepage = settings.ebcdicCodepage();
+    if (!isEbcdicCodepage(codepage)) {
+      throw new UserFacingError(
+        `Alt+F3 decodes the records itself, and ${codepage} is not an EBCDIC page it can decode with.`,
+        "Set 'mc.view.ebcdicCodepage' to the page the data is in — IBM-277 or IBM-1142 in Denmark.",
+      );
+    }
+
+    const recfm = provider.recordFormat?.(location, entry)?.toUpperCase();
+    if (recfm?.startsWith('U')) {
+      throw new UserFacingError(
+        `${entry.dto.id} has undefined-length records (RECFM=U) — a load library, usually.`,
+        'There are no records of a fixed length for a copybook to lay out. Shift+F3 shows the bytes.',
+      );
+    }
+
+    const key = copybookKey(location, entry.dto.id);
+    const remembered = this.rememberedCopybooks();
+    let source: CopybookRef;
+    let copybookEntry: Entry;
+    if (copybookEntryId) {
+      const other: PaneId = pane === 'left' ? 'right' : 'left';
+      const otherLocation = this.panes[other].location;
+      copybookEntry = this.entry(other, copybookEntryId);
+      source = {
+        location: otherLocation,
+        entryId: copybookEntryId,
+        name: this.provider(other).describe(otherLocation, copybookEntry).name,
+      };
+    } else {
+      const last = remembered[key];
+      if (!last) {
+        throw new UserFacingError(
+          'Which copybook? Put the cursor on it in the other pane, then press Alt+F3 again.',
+          'The copybook is the file the other pane\'s cursor is on: a member of the copy library, '
+          + 'or a .cpy file on disk. Once used for this data set it is remembered, and Alt+F3 '
+          + 'with the other pane on \'..\' uses it again.',
+        );
+      }
+      source = last;
+      copybookEntry = await this.findEntry(last);
+    }
+
+    const signal = new AbortController().signal;
+    const copybookProvider = this.providers.get(source.location.kind);
+    const text = (await copybookProvider.read(
+      source.location, copybookEntry, { ...settings.transferDefaults(), mode: 'text' }, signal,
+    )).toString('utf8');
+    let layouts: Layout[];
+    try {
+      layouts = parseCopybook(text, source.name.replace(/\.[^.]*$/, ''));
+    } catch (err) {
+      if (err instanceof UserFacingError) {
+        throw new UserFacingError(`${source.name} is not a copybook Alt+F3 can read. ${err.message}`, err.detail);
+      }
+      throw err;
+    }
+
+    const notes: string[] = [];
+    let records: Records;
+    if (provider.readRecords) {
+      records = await provider.readRecords(location, entry, signal);
+    } else {
+      // A file on disk or in USS has no records of its own. One sent down with
+      // FTP's SITE RDW still has the length z/OS kept in front of each; any
+      // other is cut at the copybook's length, as if it came from records that long.
+      const bytes = await provider.read(location, entry, { ...settings.transferDefaults(), mode: 'binary' }, signal);
+      const rdw = rdwRecords(bytes);
+      if (rdw && rdw.count > 0) {
+        records = rdw;
+        notes.push(`${entry.dto.name} has a record descriptor word in front of each record, and is split on those.`);
+      } else {
+        const length = Math.max(1, ...layouts.map((l) => l.size));
+        records = fixedRecords(bytes, length);
+        notes.push(`${entry.dto.name} has no records of its own, so it is cut every ${length} bytes — the copybook's length.`);
+      }
+      if (looksLikeText(bytes)) {
+        notes.push('These bytes look like ASCII text, not EBCDIC: a file converted on its way down shows as nonsense here.');
+      }
+    }
+    if (!records.varying && records.count > 1 && records.length(records.count - 1) !== records.length(0)) {
+      notes.push(`The last record is ${records.length(records.count - 1)} bytes, not ${records.length(0)}.`);
+    }
+    const lrecl = provider.recordLength?.(location, entry);
+
+    CopybookPanel.show(this.context.extensionUri, `${key}|${source.location.kind}|${source.location.profile}|${source.entryId}`, {
+      // A member by its whole name; a file by its own, not its path.
+      dataName: location.kind === 'ds' ? entry.dto.id : entry.dto.name,
+      copybookName: source.name,
+      records,
+      shape: recfm && lrecl ? `${recfm} ${lrecl}` : '',
+      notes,
+      layouts,
+      codepage,
+    });
+
+    // Remembered last, once it has worked: a copybook that did not parse is not
+    // one to fall back on next time. Re-inserted so the order is most recent last.
+    const { [key]: _old, ...rest } = remembered;
+    const kept = Object.entries({ ...rest, [key]: source }).slice(-COPYBOOKS_KEPT);
+    await this.context.globalState.update(COPYBOOKS, Object.fromEntries(kept));
+  }
+
+  private rememberedCopybooks(): Record<string, CopybookRef> {
+    const stored = this.context.globalState.get<unknown>(COPYBOOKS);
+    if (!stored || typeof stored !== 'object') return {};
+    const out: Record<string, CopybookRef> = {};
+    for (const [key, value] of Object.entries(stored as Record<string, unknown>)) {
+      const ref = value as Partial<CopybookRef> | undefined;
+      if (ref && typeof ref.entryId === 'string' && typeof ref.name === 'string'
+        && ref.location && typeof ref.location.kind === 'string' && typeof ref.location.path === 'string') {
+        out[key] = { location: { kind: ref.location.kind, profile: ref.location.profile ?? '', path: ref.location.path }, entryId: ref.entryId, name: ref.name };
+      }
+    }
+    return out;
+  }
+
+  /** A remembered copybook's row, listed afresh: the pane it came from has moved on. */
+  private async findEntry(ref: CopybookRef): Promise<Entry> {
+    const listing = await this.providers.get(ref.location.kind).list(ref.location, new AbortController().signal);
+    const entry = listing.entries.find((e) => e.dto.id === ref.entryId);
+    if (!entry) {
+      throw new UserFacingError(
+        `The copybook last used for this, ${ref.name}, is not there any more.`,
+        'Put the cursor on the copybook in the other pane and press Alt+F3 again.',
+      );
+    }
+    return entry;
+  }
+
+  /**
    * One half of the diff.
    *
    * A local file is diffed as the file it is rather than through the bridge:
@@ -1190,6 +1366,15 @@ async function askConflict(name: string, where: string, many: boolean): Promise<
  */
 function nonceOf(bytes: number): string {
   return randomBytes(bytes).toString('base64');
+}
+
+/**
+ * What a remembered copybook is filed under: the data's world, profile and
+ * name. A generation of a GDG is filed under the whole group — tomorrow's
+ * G0043V00 has the same layout as today's G0042V00.
+ */
+function copybookKey(location: PaneLocation, name: string): string {
+  return `${location.kind}|${location.profile}|${name.replace(/\.G\d{4}V\d{2}$/i, '.G*')}`;
 }
 
 /** A place with nothing to show and nothing to be done there, for a listing that failed. */

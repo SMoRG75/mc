@@ -10,7 +10,7 @@
 export type Action =
   | 'up' | 'down' | 'pageUp' | 'pageDown' | 'home' | 'end'
   | 'enter' | 'parent' | 'switchPane' | 'mark' | 'markAll' | 'invertMark'
-  | 'view' | 'viewEbcdic' | 'edit' | 'copy' | 'copyNoDialog' | 'move' | 'rename' | 'create'
+  | 'view' | 'viewEbcdic' | 'viewCopybook' | 'edit' | 'copy' | 'copyNoDialog' | 'move' | 'rename' | 'create'
   | 'delete' | 'submit' | 'compare' | 'refresh' | 'swapPanes' | 'focusCommandLine'
   | 'quickFilter' | 'cancel' | 'nextView' | 'sortNext' | 'sortReverse'
   | 'editFilter' | 'favourites' | 'help' | 'search'
@@ -32,6 +32,8 @@ const BINDINGS: Record<string, Action> = {
   F2: 'refresh',
   F3: 'view',
   'Shift+F3': 'viewEbcdic',
+  // Total Commander's key for its other viewer.
+  'Alt+F3': 'viewCopybook',
   // Total Commander sorts with Ctrl+F3..F6, one key per column. The columns
   // here are the provider's, and differ per world, so one key walks them.
   'Ctrl+F3': 'sortNext',
@@ -116,6 +118,7 @@ export const SHORTCUTS: readonly {
       ['F2', 'Refresh'],
       ['F3', 'View'],
       ['Shift+F3', 'View the raw bytes as EBCDIC'],
+      ['Alt+F3', 'View the records through a copybook — the file under the cursor in the other pane, or the one last used'],
       ['F4', 'Edit'],
       ['F5', 'Copy to the other pane'],
       ['Shift+F5', 'Copy with the last settings, no dialog'],

@@ -187,7 +187,7 @@ export function ebcdicToText(
  * would rearrange the record on screen. ISPF browse shows them as dots and so
  * does this.
  */
-function printable(record: string): string {
+export function printable(record: string): string {
   // eslint-disable-next-line no-control-regex
   return record.replace(/[\u0000-\u0008\u000a-\u001f\u007f-\u009f]/g, '.');
 }

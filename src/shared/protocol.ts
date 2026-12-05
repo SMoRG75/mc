@@ -352,6 +352,12 @@ export type ClientMessage =
   | { type: 'submit'; pane: PaneId; entryIds: string[] }
   | { type: 'compare'; leftEntryId: string; rightEntryId: string }
   /**
+   * Alt+F3: the records of `entryId` laid out by a copybook. The copybook is
+   * the row the cursor is on in the other pane, when that is a file; without
+   * one the host uses the copybook last used for this data.
+   */
+  | { type: 'viewCopybook'; pane: PaneId; entryId: string; copybookEntryId?: string }
+  /**
    * Which row the cursor is on. Debounced, so it carries the location it was
    * read in: by the time it arrives the pane may already be somewhere else, and
    * filing the row under the wrong listing is worse than not filing it at all.

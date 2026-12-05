@@ -47,7 +47,9 @@ writes members into the PDS named by `MC_HOST_PDS`, and files into the USS
 directory named by `MC_HOST_USS_DIR` — only names starting with `MCT` or `mct`,
 all removed again at the end, and never the data set or directory itself — and
 reads JES without changing anything. Either of the two may be left out, and its
-tests are skipped. `MC_HOST_DEBUG=1` shows every request.
+tests are skipped. `MC_HOST_VB_PDS` names a library with variable-length records
+for the test of Alt+F3's record mode, which is skipped without it.
+`MC_HOST_DEBUG=1` shows every request.
 
 ```bash
 MC_HOST_PDS=USER.SCRATCH MC_HOST_USS_DIR=/u/user/scratch npm run test:host
@@ -135,12 +137,18 @@ wsl -d Ubuntu-24.04 -u mqm -- bash -c "/opt/mqm/bin/strmqm QM1; exec sleep infin
 src/
 ├─ extension.ts            Activation: registers providers, commands and file system
 ├─ commanderPanel.ts       The webview panel and all state (where each pane points)
+├─ copybookPanel.ts        The Alt+F3 tab: records through a copybook
 ├─ shared/
-│  └─ protocol.ts          The message contract between host and webview — imported by both
+│  ├─ protocol.ts          The message contract between host and webview — imported by both
+│  └─ copybookProtocol.ts  The same for the Alt+F3 tab
 ├─ core/
 │  ├─ provider.ts          The PaneProvider interface + registry
 │  ├─ cursorHistory.ts     Which row the cursor was on, per listing
 │  ├─ ebcdic.ts            Local EBCDIC decoding for Shift+F3
+│  ├─ copybook.ts          Alt+F3: COBOL copybooks read for the record layout they describe
+│  ├─ recordDecode.ts      A record's bytes through a layout: zoned, packed, binary, HFP
+│  ├─ records.ts           Records told apart: by LRECL, z/OSMF's record mode, or RDWs
+│  ├─ copybookModel.ts     What the Alt+F3 view asks the host for, without VS Code
 │  ├─ transferQueue.ts     Background queue for F5: streams source into target, with cancellation
 │  ├─ treeCopy.ts          Turns F5/F6 on folders into folders made and files queued
 │  ├─ search.ts            Alt+F7: walks down from a pane, matching names and text
@@ -173,7 +181,9 @@ webview/
 ├─ dialogs.ts              F1 help, F5 transfer, F7 allocation, Ctrl+F filter, Ctrl+D saved views, prompts
 ├─ vscode.ts               The webview API handle; every request to the host goes through send()
 ├─ progress.ts             The busy pointer — from the webview, the host and the transfer queue
-└─ style.css               Total Commander layout in the user's VS Code theme
+├─ style.css               Total Commander layout in the user's VS Code theme
+├─ copybook.ts             The Alt+F3 tab: a record a row, or one record a field a line
+└─ copybook.css            Its layout, in the editor font so the columns line up
 ```
 
 ### The load-bearing idea
@@ -304,6 +314,21 @@ special case, just `source.readTo()` streaming into `target.writeFrom()`.
   pages of accented letters that look like a wrong codepage rather than like the
   wrong question, and a USS file tagged ISO8859-1 — z/OSMF's own `.properties`
   files are — has no EBCDIC in it at all.
+- **`Alt+F3` decodes records the way `Shift+F3` decodes bytes.** It reads the
+  data set unconverted and lays each record out by the copybook here, in
+  [`src/core/recordDecode.ts`](src/core/recordDecode.ts) — z/OSMF has no
+  conversion that knows a packed field from a character one. The bytes stay
+  in the extension host and the tab asks for the rows it is about to show, so
+  a million records are a million records of bytes and a screenful of decoded
+  rows. Fixed-length records are read in binary and cut at the LRECL. A binary
+  read of a variable-length data set would lose the length in front of each
+  record, and with it where one ends, so those are read in z/OSMF's record
+  mode (`X-IBM-Data-Type: record`, `record: true` in the Zowe SDK), which
+  puts each record's length in front of it —
+  [`src/core/records.ts`](src/core/records.ts) splits on that. RSE API has no
+  such mode, and a VB data set on an `rse` profile is refused rather than
+  guessed at. `npm run test:host` covers it when `MC_HOST_VB_PDS` names a VB
+  library to write a member into.
 - **`longLines: 'abort'` by default.** A 132-character line going into FB 80 is
   the classic way to ruin an upload. The user has to choose wrap or truncate
   deliberately.

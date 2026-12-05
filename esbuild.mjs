@@ -42,7 +42,9 @@ const extension = {
 
 const webview = {
   ...common,
-  entryPoints: ['webview/index.ts', 'webview/style.css'],
+  // The Alt+F3 view of records through a copybook is a page of its own, in its
+  // own editor tab, and loads only what it uses.
+  entryPoints: ['webview/index.ts', 'webview/style.css', 'webview/copybook.ts', 'webview/copybook.css'],
   outdir: 'dist/webview',
   platform: 'browser',
   target: 'es2022',

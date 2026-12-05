@@ -11,6 +11,9 @@
 //                    MCT, and never touch the data set itself.
 //   MC_HOST_USS_DIR  A USS directory the tests may write into. Likewise, only
 //                    files and directories whose names start with mct.
+//   MC_HOST_VB_PDS   A PDS with variable-length records (RECFM=VB), for Alt+F3's
+//                    record mode. Only an MCT member is ever written there; the
+//                    test that needs it is skipped without it.
 //   MC_HOST_PROFILE  The zosmf profile to use; the default profile if unset.
 //   MC_HOST_DEBUG    Set to anything to see every z/OSMF request.
 //

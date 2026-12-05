@@ -372,6 +372,21 @@ class App {
         return send({ type: 'open', pane: this.active, entryId: entry.id, mode });
       }
 
+      case 'viewCopybook': {
+        const entry = pane.cursorEntry;
+        if (!entry || entry.kind === 'up') return;
+        if (entry.kind === 'dir') {
+          return pane.setError(`'${entry.name}' is a folder. Alt+F3 lays out the records of a data set or a file.`);
+        }
+        // The copybook is whatever file the other pane's cursor is on; on '..'
+        // or a folder there is none, and the host falls back to the last one.
+        const copybook = this.panes[other].cursorEntry;
+        return send({
+          type: 'viewCopybook', pane: this.active, entryId: entry.id,
+          copybookEntryId: copybook && (copybook.kind === 'file' || copybook.kind === 'link') ? copybook.id : undefined,
+        });
+      }
+
       case 'copy':
       case 'copyNoDialog':
       case 'move': {

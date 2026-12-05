@@ -1,5 +1,6 @@
 import type { Readable, Writable } from 'node:stream';
 import { traced } from './trace';
+import type { Records } from './records';
 import type {
   Capabilities, ColumnDef, DatasetSpec, EntryDto, FilterDto, PaneKind, PaneLocation,
   TransferOptions, ViewDto,
@@ -166,6 +167,21 @@ export interface PaneProvider {
    * one line ends. USS and local disk have none and leave this out.
    */
   recordLength?(loc: PaneLocation, entry: Entry): number | undefined;
+
+  /**
+   * The entry's record format — `FB`, `VB`, `U` — where the world it lives in
+   * has one. Alt+F3 asks, because only fixed-length records can be told apart
+   * in the bytes a binary read returns.
+   */
+  recordFormat?(loc: PaneLocation, entry: Entry): string | undefined;
+
+  /**
+   * The entry's records, unconverted, for Alt+F3: told apart by the world's
+   * own means — the LRECL for fixed-length records, the lengths z/OSMF puts
+   * in front of variable-length ones. Left out where there are no records of
+   * the world's own, and Alt+F3 cuts the bytes itself.
+   */
+  readRecords?(loc: PaneLocation, entry: Entry, signal: AbortSignal): Promise<Records>;
 
   /**
    * Reads an entry whole, for the editor: VS Code wants the content as one

@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- **Records through a copybook, as in File Manager.** `Alt+F3` on a data set
+  lays its records out by a COBOL copybook: a record a row and a field a
+  column, with the field's type and place under its name. `Enter` shows one
+  record alone, a field a line with its groups around it; `←` and `→` go to
+  the previous and next record. The copybook is the file the cursor is on in
+  the other pane — a member of the copy library, or a `.cpy` on disk — and it
+  is remembered for the data set, so the next `Alt+F3` needs nothing there; a
+  generation of a GDG is remembered for the whole group. PICTURE, USAGE
+  (DISPLAY, COMP, COMP-3, COMP-5, COMP-1, COMP-2), OCCURS with DEPENDING ON,
+  REDEFINES, SIGN and SYNC are understood, and a copybook with several
+  01-levels offers each as a layout. A field whose bytes are not what its
+  picture says — spaces in a packed field — is shown in red as its hex.
+  Variable-length data sets are read in z/OSMF's record mode, so each record
+  keeps its length: a `Len` column shows it, a text field a short record ends
+  inside shows what there is of it, and the bar says how many records are
+  shorter or longer than the layout — usually the header and trailer another
+  01 is for. RSE API has no record mode, so a VB data set on an `rse` profile
+  is refused and says why. A file on disk sent down with FTP's `SITE RDW` is
+  split on its record descriptor words; any other file is cut at the
+  copybook's length. The records are decoded in `mc.view.ebcdicCodepage`, as
+  `Shift+F3` does.
+
 ## 1.3.0 — 2026-11-26
 
 Smaller things that make the day go easier: a command line that remembers,
