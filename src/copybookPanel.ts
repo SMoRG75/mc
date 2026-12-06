@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { randomBytes } from 'node:crypto';
 import type { CopybookClientMessage, CopybookHostMessage } from './shared/copybookProtocol';
-import { CopybookModel, type CopybookView, type TemplateSettings } from './core/copybookModel';
+import { CopybookModel, type CopybookView, type LayoutSettings, type TemplateSettings } from './core/copybookModel';
 import { describeError } from './core/errors';
 import { log } from './core/log';
 
@@ -90,11 +90,34 @@ export class CopybookPanel {
       case 'deleteTemplate':
         await this.deleteTemplate(msg.name);
         return;
+      case 'identify':
+        await this.identify();
+        return;
       default: {
         const answer = this.model.answer(msg);
         if (answer) this.post(answer);
       }
     }
+  }
+
+  /**
+   * File Manager's record identification criteria, for the layout on screen:
+   * a condition on its own fields, in the filter's language. Checked as it is
+   * typed, so a name misspelt is caught before anything is decoded.
+   */
+  private async identify(): Promise<void> {
+    const layout = this.model.layoutName();
+    const text = await vscode.window.showInputBox({
+      title: `Which records are ${layout}?`,
+      prompt: `A condition on ${layout}'s fields, such as REC-TYPE = 'H'. A record is the first layout it matches; `
+        + 'a layout left empty takes the records no other claims.',
+      value: this.model.identifyText(),
+      placeHolder: "REC-TYPE = 'H'",
+      validateInput: (value) => this.model.checkIdentify(value),
+    });
+    if (text === undefined) return;
+    this.model.setIdentify(text);
+    this.post(this.model.init());
   }
 
   private async useTemplate(name: string): Promise<void> {
@@ -115,7 +138,8 @@ export class CopybookPanel {
     const current = this.model.templateName();
     const name = (await vscode.window.showInputBox({
       title: `Save a template for ${this.copybookName()}`,
-      prompt: 'The fields shown and the filter, under a name. Every data set viewed through this copybook can use it.',
+      prompt: 'For each layout the fields shown, the filter and which records are its, under a name. '
+        + 'Every data set viewed through this copybook can use it.',
       value: current,
       validateInput: (value) => (value.trim() === '' ? 'A template needs a name.' : undefined),
     }))?.trim();
@@ -171,10 +195,8 @@ export class CopybookPanel {
     if (!mine || typeof mine !== 'object') return {};
     const out: Record<string, TemplateSettings> = {};
     for (const [name, value] of Object.entries(mine as Record<string, unknown>)) {
-      const t = value as Partial<TemplateSettings> | undefined;
-      if (t && typeof t.layout === 'string' && typeof t.filter === 'string' && Array.isArray(t.hidden)) {
-        out[name] = { layout: t.layout, filter: t.filter, hidden: t.hidden.filter((h): h is string => typeof h === 'string') };
-      }
+      const settings = asTemplate(value);
+      if (settings) out[name] = settings;
     }
     return out;
   }
@@ -226,4 +248,33 @@ export class CopybookPanel {
 </body>
 </html>`;
   }
+}
+
+/**
+ * A stored template, in either of its shapes: the first templates had one
+ * layout's fields and filter at the top, before each layout had its own.
+ */
+function asTemplate(value: unknown): TemplateSettings | undefined {
+  const t = value as Record<string, unknown> | undefined;
+  if (!t || typeof t !== 'object' || typeof t.layout !== 'string') return undefined;
+  if (t.layouts && typeof t.layouts === 'object') {
+    const layouts: Record<string, LayoutSettings> = {};
+    for (const [name, l] of Object.entries(t.layouts as Record<string, unknown>)) {
+      const settings = asLayout(l);
+      if (settings) layouts[name] = settings;
+    }
+    return { layout: t.layout, layouts };
+  }
+  const old = asLayout({ ...t, identify: '' });
+  return old ? { layout: t.layout, layouts: { [t.layout]: old } } : undefined;
+}
+
+function asLayout(value: unknown): LayoutSettings | undefined {
+  const l = value as Record<string, unknown> | undefined;
+  if (!l || typeof l !== 'object' || typeof l.filter !== 'string' || !Array.isArray(l.hidden)) return undefined;
+  return {
+    hidden: l.hidden.filter((h): h is string => typeof h === 'string'),
+    filter: l.filter,
+    identify: typeof l.identify === 'string' ? l.identify : '',
+  };
 }

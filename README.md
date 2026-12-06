@@ -149,7 +149,7 @@ src/
 │  ├─ recordDecode.ts      A record's bytes through a layout: zoned, packed, binary, HFP
 │  ├─ records.ts           Records told apart: by LRECL, z/OSMF's record mode, or RDWs
 │  ├─ recordSelection.ts   The Alt+F3 filter: which records to show, as one typed line
-│  ├─ copybookModel.ts     What the Alt+F3 view asks the host for, fields, filter and templates included
+│  ├─ copybookModel.ts     What the Alt+F3 view asks the host for: layouts per record, fields, filter, templates
 │  ├─ transferQueue.ts     Background queue for F5: streams source into target, with cancellation
 │  ├─ treeCopy.ts          Turns F5/F6 on folders into folders made and files queued
 │  ├─ search.ts            Alt+F7: walks down from a pane, matching names and text

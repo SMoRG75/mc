@@ -142,23 +142,32 @@ class CopybookView {
     if (init.layouts.length > 1) {
       const select = el('select', 'cb-layout');
       init.layouts.forEach((name, index) => {
-        const option = el('option', '', name);
+        const records = init.layoutCounts?.[index];
+        const option = el('option', '', records === undefined ? name : `${name} · ${count(records)}`);
         option.value = String(index);
         option.selected = index === init.layout;
         select.append(option);
       });
+      select.title = init.layoutCounts
+        ? 'Each layout shows its own records, told apart by what Identify says'
+        : 'Every record is shown through the layout chosen. Identify tells each layout its own records';
       select.addEventListener('change', () => send({ type: 'layout', index: Number(select.value) }));
-      this.bar.append(el('span', 'cb-dim', ' as '), select);
+      const identify = el('button', 'cb-button cb-identify', init.identify ? `Records: ${init.identify}` : 'Identify…');
+      identify.title = init.identify
+        ? `${init.layouts[init.layout]} is the records where ${init.identify}. Click to change`
+        : `Say which records are ${init.layouts[init.layout]}, such as REC-TYPE = 'H' — as File Manager's record identification`;
+      identify.addEventListener('click', () => send({ type: 'identify' }));
+      this.bar.append(el('span', 'cb-dim', ' as '), select, identify);
     } else {
       this.bar.append(el('span', 'cb-dim', ' as '), el('span', '', init.layouts[0] ?? ''));
     }
     this.bar.append(el('span', 'cb-spacer'));
     const shape = init.shape ? ` · ${init.shape}` : '';
-    const records = init.filter
+    const records = init.records !== init.total
       ? `${count(init.records)} of ${count(init.total)} record${init.total === 1 ? '' : 's'}`
       : `${count(init.total)} record${init.total === 1 ? '' : 's'}`;
     this.bar.append(el('span', 'cb-dim', `${records}${shape} · ${init.codepage}`));
-    const toggle = el('button', 'cb-button', this.mode === 'table' ? 'One record' : 'Table');
+    const toggle = el('button', 'cb-button cb-toggle', this.mode === 'table' ? 'One record' : 'Table');
     toggle.addEventListener('click', () => (this.mode === 'table' ? this.showRecord(this.cursor) : this.showTable()));
     this.bar.append(toggle);
 
@@ -177,7 +186,7 @@ class CopybookView {
   private applyMode(): void {
     this.table.hidden = this.mode !== 'table';
     this.single.hidden = this.mode !== 'record';
-    const button = this.bar.querySelector('button');
+    const button = this.bar.querySelector('.cb-toggle');
     if (button) button.textContent = this.mode === 'table' ? 'One record' : 'Table';
     this.keys.textContent = this.mode === 'table'
       ? '↑ ↓ PgUp PgDn Home End move · Enter shows the record alone · F fields · / filter · red fields do not hold what their picture says: their bytes are shown in hex'
@@ -311,7 +320,7 @@ class CopybookView {
     heading.append(
       previous,
       el('span', '', `Record ${count(number + 1)} of ${count(init.total)}`),
-      ...(init.filter ? [el('span', 'cb-dim', `${count(index + 1)} of ${count(init.records)} the filter lets through`)] : []),
+      ...(init.records !== init.total ? [el('span', 'cb-dim', `${count(index + 1)} of the ${count(init.records)} in the table`)] : []),
       next,
       el('span', 'cb-dim', `${count(length)} bytes`),
     );

@@ -172,7 +172,9 @@ test('a template puts its fields and filter back, and says when they have change
   view.answer({ type: 'fields', hidden: ['AMOUNT'] });
   view.answer({ type: 'filter', filter: "STATUS = 'A'" });
   const settings = view.settings();
-  assert.deepEqual(settings, { layout: 'ORDER-REC', hidden: ['AMOUNT'], filter: "STATUS = 'A'" });
+  assert.deepEqual(settings, {
+    layout: 'ORDER-REC', layouts: { 'ORDER-REC': { hidden: ['AMOUNT'], filter: "STATUS = 'A'", identify: '' } },
+  });
   view.saved('OPEN');
   assert.equal(init(view).modified, false);
 
@@ -191,13 +193,20 @@ test('a template puts its fields and filter back, and says when they have change
 
 test("a template that no longer fits the copybook is applied as far as it goes", () => {
   const view = model();
-  view.apply('OLD', { layout: 'GONE-REC', hidden: ['NOT-THERE'], filter: "OLD-FIELD = 'X'" });
+  view.apply('OLD', {
+    layout: 'GONE-REC',
+    layouts: {
+      'GONE-REC': { hidden: [], filter: '', identify: "X = '1'" },
+      'ORDER-REC': { hidden: ['NOT-THERE'], filter: "OLD-FIELD = 'X'", identify: '' },
+    },
+  });
   const message = init(view);
   assert.equal(message.records, 4);
   assert.equal(message.columns.length, 3);
-  assert.equal(message.notes.length, 2);
-  assert.match(message.notes[0]!, /GONE-REC/);
+  assert.equal(message.notes.length, 3);
+  assert.match(message.notes[0]!, /is for GONE-REC too/);
   assert.match(message.notes[1]!, /OLD-FIELD/);
+  assert.match(message.notes[2]!, /opens on GONE-REC/);
 });
 
 test('fields and filter stay when Alt+F3 reads the data again', () => {
@@ -213,4 +222,107 @@ test('fields and filter stay when Alt+F3 reads the data again', () => {
   assert.equal(message.filter, "STATUS = 'C'");
   assert.equal(message.records, 1);
   assert.deepEqual(message.columns.map((c) => c.label), ['ORDER-NO', 'STATUS']);
+});
+
+/* ---------------------------------------------------------------- */
+/* which layout each record is                                       */
+/* ---------------------------------------------------------------- */
+
+const BATCH = [
+  '01 HEADER-REC.',
+  '   05 REC-TYPE  PIC X.',
+  '   05 RUN-DATE  PIC X(7).',
+  '01 DETAIL-REC.',
+  '   05 REC-TYPE  PIC X.',
+  '   05 ACCOUNT   PIC 9(4).',
+  '   05 AMOUNT    PIC 9(3).',
+  '01 TRAILER-REC.',
+  '   05 REC-TYPE  PIC X.',
+  '   05 COUNT     PIC 9(7).',
+].join('\n');
+
+function batch() {
+  // All three layouts are eight bytes: length alone cannot tell them apart.
+  const data = Uint8Array.from(['H2026120', 'D0001100', 'D0002200', 'X0003300', 'D0004400', 'T0000003'].flatMap(toEbcdic));
+  return new CopybookModel({
+    dataName: 'PROD.BATCH', copybookName: 'BATCHREC', shape: 'FB 8',
+    records: fixedRecords(data, 8), notes: [], layouts: parseCopybook(BATCH), codepage: 'IBM-037',
+  });
+}
+
+const choose = (view: CopybookModel, index: number) => {
+  const message = view.answer({ type: 'layout', index });
+  assert.ok(message?.type === 'init');
+  return message;
+};
+
+const numbers = (view: CopybookModel) => {
+  const rows = view.answer({ type: 'rows', from: 0, count: 100 });
+  assert.ok(rows?.type === 'rows');
+  return rows.numbers;
+};
+
+test('without identification every layout shows every record', () => {
+  const view = batch();
+  assert.equal(init(view).layoutCounts, null);
+  assert.equal(choose(view, 2).records, 6);
+});
+
+test('each record is the first layout it matches, and the one left without takes the rest', () => {
+  const view = batch();
+  choose(view, 0);
+  view.setIdentify("REC-TYPE = 'H'");
+  choose(view, 2);
+  view.setIdentify("REC-TYPE = 'T'");
+  const message = choose(view, 1);
+  assert.deepEqual(message.layoutCounts, [1, 4, 1]);
+  assert.equal(message.records, 4);
+  assert.equal(message.total, 6);
+  assert.deepEqual(numbers(view), [1, 2, 3, 4], 'the X record too: DETAIL-REC says nothing, so it takes it');
+  assert.equal(choose(view, 2).records, 1);
+  assert.deepEqual(numbers(view), [5]);
+});
+
+test('records no layout claims are counted and said, not shown', () => {
+  const view = batch();
+  for (const [index, type] of [[0, 'H'], [1, 'D'], [2, 'T']] as const) {
+    choose(view, index);
+    view.setIdentify(`REC-TYPE = '${type}'`);
+  }
+  const message = choose(view, 1);
+  assert.deepEqual(message.layoutCounts, [1, 3, 1]);
+  assert.ok(message.notes.some((note) => /1 record matches no layout/.test(note)));
+});
+
+test("a layout's filter works among its own records, and each layout keeps its own", () => {
+  const view = batch();
+  choose(view, 0);
+  view.setIdentify("REC-TYPE = 'H'");
+  choose(view, 1);
+  view.setIdentify("REC-TYPE = 'D'");
+  view.answer({ type: 'filter', filter: 'AMOUNT >= 200' });
+  view.answer({ type: 'fields', hidden: ['REC-TYPE'] });
+  assert.deepEqual(numbers(view), [2, 4]);
+  assert.equal(choose(view, 0).filter, '');
+  const back = choose(view, 1);
+  assert.equal(back.filter, 'AMOUNT >= 200');
+  assert.deepEqual(back.columns.map((c) => c.label), ['ACCOUNT', 'AMOUNT']);
+  assert.equal(view.identifyText(), "REC-TYPE = 'D'");
+});
+
+test('identification is checked before it is used, and kept in the template', () => {
+  const view = batch();
+  assert.match(view.checkIdentify("REC-TYP = 'H'")!, /no field REC-TYP/);
+  assert.equal(view.checkIdentify("REC-TYPE = 'H'"), undefined);
+  view.setIdentify("REC-TYPE = 'H'");
+  const settings = view.settings();
+  assert.deepEqual(settings.layouts['HEADER-REC'], { hidden: [], filter: '', identify: "REC-TYPE = 'H'" });
+
+  view.apply('', undefined);
+  assert.equal(init(view).layoutCounts, null);
+  view.apply('BATCH', settings);
+  assert.deepEqual(init(view).layoutCounts, [1, 5, 0]);
+  view.saved('BATCH');
+  choose(view, 2);
+  assert.equal(init(view).modified, false, 'looking at another layout changes no template');
 });

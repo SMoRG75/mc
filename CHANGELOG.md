@@ -38,6 +38,17 @@
   `(changed)` once it no longer matches, and `Alt+F3` opens a data set on the
   template it last had. A template made before the copybook changed is applied
   as far as it still fits, and the bar says what did not.
+- **Each record in its own layout, as File Manager's record identification.**
+  In a copybook with several 01-levels, **Identify…** next to the layout says
+  which records are that layout's, in the filter's language:
+  `REC-TYPE = 'H'`. Each record is the first layout it matches; a layout left
+  without takes the records no other claims — the one their length fits, if
+  several are left. The layout list then counts each layout's records, the
+  table shows only the chosen layout's, and a record no layout claims is
+  counted in the bar rather than shown through the wrong one. Fields and filter
+  are now kept for each layout, so going from the detail records to the
+  trailer and back loses neither, and a template keeps all of it. Templates
+  saved before this are read as they were.
 
 ## 1.3.0 — 2026-11-26
 

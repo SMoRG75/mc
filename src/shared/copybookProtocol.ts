@@ -64,6 +64,10 @@ export type CopybookHostMessage =
     copybook: string;
     layouts: string[];
     layout: number;
+    /** Records of each layout, once any layout says which are its; null before. */
+    layoutCounts: number[] | null;
+    /** Which records are this layout's, as typed; empty when it does not say. */
+    identify: string;
     /** The columns shown, in record order. */
     columns: CopybookColumnDto[];
     fields: FieldChoiceDto[];
@@ -109,4 +113,6 @@ export type CopybookClientMessage =
   | { type: 'useTemplate'; name: string }
   /** The host asks for the name. */
   | { type: 'saveTemplate' }
+  /** Says which records are the layout on screen; the host asks for the condition. */
+  | { type: 'identify' }
   | { type: 'deleteTemplate'; name: string };

@@ -46,6 +46,7 @@ html, body {
   margin-left: 6px;
 }
 .cb-button:disabled { opacity: .4; }
+.cb-identify { max-width: 40ch; overflow: hidden; text-overflow: ellipsis; font-family: var(--vscode-editor-font-family, monospace); }
 .cb-button:not(:disabled):hover { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-list-hoverBackground)); }
 
 .cb-tools {
