@@ -49,6 +49,15 @@
   are now kept for each layout, so going from the detail records to the
   trailer and back loses neither, and a template keeps all of it. Templates
   saved before this are read as they were.
+- **Templates to share.** **Export…** writes the copybook with the template in
+  front of it as comment lines — `*MC-TEMPLATE`, `*MC-LAYOUT`, `*MC-FILTER`
+  and so on, a `*` in column 7 and nothing past column 72 — so the file is
+  still the copybook to the compiler, and fits a member of an FB 80 library.
+  Copy it there with `F5`, and anyone's `Alt+F3` with the cursor on it lays a
+  data set out with the template applied, listed as `(from the file)`. A file
+  changed since is picked up the next time `Alt+F3` reads it. As in File
+  Manager, the template is a data set the team reads, rather than something
+  kept in each person's VS Code.
 
 ## 1.3.0 — 2026-11-26
 

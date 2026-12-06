@@ -54,6 +54,7 @@ class CopybookView {
   private readonly templateSelect = el('select', 'cb-layout cb-template');
   private readonly saveButton = el('button', 'cb-button', 'Save…');
   private readonly deleteButton = el('button', 'cb-button', 'Delete');
+  private readonly exportButton = el('button', 'cb-button', 'Export…');
   private readonly fieldsButton = el('button', 'cb-button');
   private readonly filterInput = el('input', 'cb-filter');
   private readonly filterError = el('div', 'cb-filter-error');
@@ -411,6 +412,9 @@ class CopybookView {
     this.deleteButton.addEventListener('click', () => {
       if (this.init?.template) send({ type: 'deleteTemplate', name: this.init.template });
     });
+    this.exportButton.title = 'Write the copybook with this template in front of it, to share: '
+      + 'copied to a library others read, Alt+F3 on it lays data out with the template applied';
+    this.exportButton.addEventListener('click', () => send({ type: 'exportTemplate' }));
     this.fieldsButton.title = 'Choose the fields to show (F)';
     this.fieldsButton.addEventListener('click', () => (this.chooser.hidden ? this.openChooser() : this.closeChooser()));
 
@@ -435,7 +439,7 @@ class CopybookView {
     this.chooser.hidden = true;
     this.filterError.hidden = true;
     this.tools.append(
-      el('span', 'cb-dim', 'Template'), this.templateSelect, this.saveButton, this.deleteButton,
+      el('span', 'cb-dim', 'Template'), this.templateSelect, this.saveButton, this.deleteButton, this.exportButton,
       this.fieldsButton, el('span', 'cb-dim cb-filter-label', 'Filter'), this.filterInput,
     );
   }
@@ -445,14 +449,18 @@ class CopybookView {
     const none = el('option', '', '(none) all fields, all records');
     none.value = '';
     const options = [none, ...init.templates.map((name) => {
-      const option = el('option', '', name === init.template && init.modified ? `${name} (changed)` : name);
+      const marks = [name === init.shared ? 'from the file' : '', name === init.template && init.modified ? 'changed' : '']
+        .filter(Boolean);
+      const option = el('option', '', marks.length > 0 ? `${name} (${marks.join(', ')})` : name);
       option.value = name;
       return option;
     })];
     this.templateSelect.replaceChildren(...options);
     this.templateSelect.value = init.template;
-    this.deleteButton.disabled = init.template === '';
-    this.deleteButton.title = init.template ? `Delete template ${init.template}` : 'No template is in use';
+    this.deleteButton.disabled = init.template === '' || init.template === init.shared;
+    this.deleteButton.title = !init.template ? 'No template is in use'
+      : init.template === init.shared ? `${init.template} is written in the copybook file: change or delete the file to be rid of it`
+        : `Delete template ${init.template}`;
     const shown = init.fields.filter((field) => field.shown).length;
     this.fieldsButton.textContent = shown === init.fields.length ? 'Fields: all' : `Fields: ${shown} of ${init.fields.length}`;
     this.filterInput.value = init.filter;

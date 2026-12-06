@@ -13,6 +13,7 @@ import { search } from './core/search';
 import { EditorBridge, type OpenMode } from './core/editorBridge';
 import { CopybookPanel } from './copybookPanel';
 import { parseCopybook, type Layout } from './core/copybook';
+import { readTemplateFile, withoutTemplate } from './core/templateFile';
 import { isEbcdicCodepage, looksLikeText } from './core/ebcdic';
 import { fixedRecords, rdwRecords, type Records } from './core/records';
 import { CursorHistory } from './core/cursorHistory';
@@ -1039,6 +1040,8 @@ export class CommanderPanel {
       notes,
       layouts,
       codepage,
+      source: withoutTemplate(text),
+      shared: readTemplateFile(text),
     });
 
     // Remembered last, once it has worked: a copybook that did not parse is not

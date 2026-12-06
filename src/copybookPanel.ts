@@ -1,9 +1,12 @@
 import * as vscode from 'vscode';
 import { randomBytes } from 'node:crypto';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import type { CopybookClientMessage, CopybookHostMessage } from './shared/copybookProtocol';
 import { CopybookModel, type CopybookView, type LayoutSettings, type TemplateSettings } from './core/copybookModel';
 import { describeError } from './core/errors';
 import { log } from './core/log';
+import { writeTemplateFile } from './core/templateFile';
 
 const VIEW_TYPE = 'mainframeCommanderCopybook';
 
@@ -17,6 +20,8 @@ const TEMPLATES = 'copybooks.templates';
 const TEMPLATE_IN_USE = 'copybooks.templateInUse';
 /** How many of those are kept; the oldest go first. */
 const IN_USE_KEPT = 200;
+/** Where Export… last wrote a template, to offer the same folder next time. */
+const EXPORT_FOLDER = 'copybooks.exportFolder';
 
 /** Where a tab keeps what it remembers, and under what. */
 export interface CopybookPlace {
@@ -42,7 +47,15 @@ export class CopybookPanel {
   static show(place: CopybookPlace, view: CopybookView): void {
     const existing = CopybookPanel.open.get(place.key);
     if (existing) {
+      const before = existing.model.sharedTemplate();
       existing.model.replace(view);
+      // A template file someone has changed since: the tab using it takes the change.
+      const shared = view.shared;
+      if (shared && existing.model.templateName() === shared.name
+        && JSON.stringify(before?.settings) !== JSON.stringify(shared.settings)) {
+        existing.model.apply(shared.name, shared.settings);
+      }
+      existing.model.templates = existing.names();
       existing.panel.reveal(undefined, false);
       existing.post(existing.model.init());
       return;
@@ -64,10 +77,13 @@ export class CopybookPanel {
     view: CopybookView,
   ) {
     this.model = new CopybookModel(view);
-    this.model.templates = Object.keys(this.templates());
+    this.model.templates = this.names();
+    // The template last used on this tab; else the one the file carries, if it is a template file.
     const inUse = this.inUse()[place.key];
-    const settings = inUse === undefined ? undefined : this.templates()[inUse];
+    const settings = inUse === undefined ? undefined : this.lookup(inUse);
+    const shared = view.shared;
     if (inUse !== undefined && settings) this.model.apply(inUse, settings);
+    else if (shared) this.model.apply(shared.name, shared.settings);
     panel.webview.html = this.html();
     panel.webview.onDidReceiveMessage((msg: CopybookClientMessage) => {
       void this.receive(msg).catch((err: unknown) => {
@@ -92,6 +108,9 @@ export class CopybookPanel {
         return;
       case 'identify':
         await this.identify();
+        return;
+      case 'exportTemplate':
+        await this.exportTemplate();
         return;
       default: {
         const answer = this.model.answer(msg);
@@ -121,7 +140,7 @@ export class CopybookPanel {
   }
 
   private async useTemplate(name: string): Promise<void> {
-    const settings = name ? this.templates()[name] : undefined;
+    const settings = name ? this.lookup(name) : undefined;
     if (name && !settings) {
       void vscode.window.showWarningMessage(`There is no template ${name} for ${this.copybookName()} any more.`);
       this.refreshTemplates();
@@ -140,8 +159,14 @@ export class CopybookPanel {
       title: `Save a template for ${this.copybookName()}`,
       prompt: 'For each layout the fields shown, the filter and which records are its, under a name. '
         + 'Every data set viewed through this copybook can use it.',
-      value: current,
-      validateInput: (value) => (value.trim() === '' ? 'A template needs a name.' : undefined),
+      value: current === this.model.sharedTemplate()?.name ? '' : current,
+      validateInput: (value) => {
+        if (value.trim() === '') return 'A template needs a name.';
+        if (value.trim() === this.model.sharedTemplate()?.name) {
+          return `${value.trim()} is the template in the copybook file. Save this one under another name, or Export… a new file.`;
+        }
+        return undefined;
+      },
     }))?.trim();
     if (!name) return;
     if (templates[name] && name !== current) {
@@ -158,6 +183,12 @@ export class CopybookPanel {
 
   private async deleteTemplate(name: string): Promise<void> {
     const templates = this.templates();
+    if (name === this.model.sharedTemplate()?.name) {
+      void vscode.window.showInformationMessage(
+        `Template ${name} is written in the copybook file ${this.copybookName()} itself. Change or delete the file to be rid of it.`,
+      );
+      return;
+    }
     if (!templates[name]) return;
     const answer = await vscode.window.showWarningMessage(
       `Delete template ${name} for ${this.copybookName()}?`,
@@ -181,8 +212,53 @@ export class CopybookPanel {
   }
 
   private refreshTemplates(): void {
-    this.model.templates = Object.keys(this.templates());
+    this.model.templates = this.names();
     this.post(this.model.init());
+  }
+
+  /**
+   * Writes the copybook with the template in front of it, to a file of the
+   * user's choosing: from there F5 takes it to a library the team reads, and
+   * Alt+F3 with the cursor on it lays data out with the template applied.
+   */
+  private async exportTemplate(): Promise<void> {
+    const name = (await vscode.window.showInputBox({
+      title: `Export a template for ${this.copybookName()}`,
+      prompt: 'The copybook, with the fields, filter and identification of each layout written in front of it as '
+        + 'comments. Still a copybook: copy it with F5 to a library your team reads.',
+      value: this.model.templateName(),
+      validateInput: (value) => (value.trim() === '' ? 'A template needs a name.' : undefined),
+    }))?.trim();
+    if (!name) return;
+    const folder = this.place.state.get<string>(EXPORT_FOLDER);
+    const fileName = `${name.replace(/[^A-Za-z0-9#@$_-]+/g, '-').toUpperCase()}.cpy`;
+    const target = await vscode.window.showSaveDialog({
+      title: `Export template ${name}`,
+      defaultUri: folder ? vscode.Uri.joinPath(vscode.Uri.file(folder), fileName) : vscode.Uri.file(path.join(os.homedir(), fileName)),
+      filters: { Copybook: ['cpy', 'cbl', 'cob', 'txt'], 'All files': ['*'] },
+      saveLabel: 'Export',
+    });
+    if (!target) return;
+    const text = writeTemplateFile(name, this.model.settings(), this.model.copybookSource());
+    await vscode.workspace.fs.writeFile(target, Buffer.from(text, 'utf8'));
+    if (target.scheme === 'file') await this.place.state.update(EXPORT_FOLDER, path.dirname(target.fsPath));
+    void vscode.window.showInformationMessage(
+      `Template ${name} is in ${path.basename(target.fsPath)}. Copy it with F5 to a library others read; `
+      + 'Alt+F3 with the cursor on it in the other pane lays a data set out with it.',
+    );
+  }
+
+  /** The templates to list: those saved here, and the one the file carries. */
+  private names(): string[] {
+    const names = Object.keys(this.templates());
+    const shared = this.model.sharedTemplate();
+    return shared && !names.includes(shared.name) ? [...names, shared.name] : names;
+  }
+
+  /** A template by name: the file's own first, since saving under its name here is refused. */
+  private lookup(name: string): TemplateSettings | undefined {
+    const shared = this.model.sharedTemplate();
+    return shared?.name === name ? shared.settings : this.templates()[name];
   }
 
   private copybookName(): string {

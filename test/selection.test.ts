@@ -113,7 +113,7 @@ function model() {
   const data = Uint8Array.from(['0001A100', '0002B200', '0003A300', '0004C400'].flatMap(toEbcdic));
   return new CopybookModel({
     dataName: 'PROD.ORDERS', copybookName: 'ORDREC', shape: 'FB 8',
-    records: fixedRecords(data, 8), notes: [], layouts: parseCopybook(ORDERS), codepage: 'IBM-037',
+    records: fixedRecords(data, 8), notes: [], layouts: parseCopybook(ORDERS), codepage: 'IBM-037', source: ORDERS,
   });
 }
 
@@ -216,7 +216,7 @@ test('fields and filter stay when Alt+F3 reads the data again', () => {
   const data = Uint8Array.from(['0005C500', '0006A600'].flatMap(toEbcdic));
   view.replace({
     dataName: 'PROD.ORDERS', copybookName: 'ORDREC', shape: 'FB 8',
-    records: fixedRecords(data, 8), notes: [], layouts: parseCopybook(ORDERS), codepage: 'IBM-037',
+    records: fixedRecords(data, 8), notes: [], layouts: parseCopybook(ORDERS), codepage: 'IBM-037', source: ORDERS,
   });
   const message = init(view);
   assert.equal(message.filter, "STATUS = 'C'");
@@ -246,7 +246,7 @@ function batch() {
   const data = Uint8Array.from(['H2026120', 'D0001100', 'D0002200', 'X0003300', 'D0004400', 'T0000003'].flatMap(toEbcdic));
   return new CopybookModel({
     dataName: 'PROD.BATCH', copybookName: 'BATCHREC', shape: 'FB 8',
-    records: fixedRecords(data, 8), notes: [], layouts: parseCopybook(BATCH), codepage: 'IBM-037',
+    records: fixedRecords(data, 8), notes: [], layouts: parseCopybook(BATCH), codepage: 'IBM-037', source: BATCH,
   });
 }
 

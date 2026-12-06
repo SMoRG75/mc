@@ -72,7 +72,7 @@ function model() {
   return new CopybookModel({
     dataName: 'PROD.ORDERS', copybookName: 'ORDREC', shape: 'VB 27',
     records: lengthPrefixed(prefixed(H, D([0x00, 0x12, 0x3c]), D([0x00, 0x04, 0x5d]), D([0x00, 0x00, 0x1c]))),
-    notes: [], layouts: parseCopybook(COPYBOOK), codepage: 'IBM-037',
+    notes: [], layouts: parseCopybook(COPYBOOK), codepage: 'IBM-037', source: COPYBOOK,
   });
 }
 

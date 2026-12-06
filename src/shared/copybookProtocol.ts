@@ -80,8 +80,10 @@ export type CopybookHostMessage =
     /** The template in use, empty for none, and whether fields or filter have changed since. */
     template: string;
     modified: boolean;
-    /** The templates saved for this copybook, by name. */
+    /** The templates for this copybook, by name: those saved here, and the file's. */
     templates: string[];
+    /** The template the copybook file itself carries; empty when it carries none. */
+    shared: string;
     /** Whether records differ in length, so each one's is shown. */
     varying: boolean;
     /** `FB 80`, `VB 204`; empty for a file with no record format of its own. */
@@ -115,4 +117,6 @@ export type CopybookClientMessage =
   | { type: 'saveTemplate' }
   /** Says which records are the layout on screen; the host asks for the condition. */
   | { type: 'identify' }
+  /** Writes the copybook with the template in front of it, to share. The host asks where. */
+  | { type: 'exportTemplate' }
   | { type: 'deleteTemplate'; name: string };

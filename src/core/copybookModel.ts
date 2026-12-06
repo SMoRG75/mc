@@ -6,6 +6,7 @@ import { UserFacingError } from './errors';
 import { decodeRecord, tableCells, type FieldRow } from './recordDecode';
 import { parseSelection, type Selection } from './recordSelection';
 import { commonestLength, type Records } from './records';
+import type { TemplateFile } from './templateFile';
 
 /** Most rows the view may ask for at once: a screenful several times over. */
 const MAX_ROWS = 500;
@@ -25,6 +26,10 @@ export interface CopybookView {
   notes: string[];
   layouts: Layout[];
   codepage: string;
+  /** The copybook's text, for Export… to write the template in front of. */
+  source: string;
+  /** The template the copybook file carries, when it is a template file. */
+  shared?: TemplateFile;
 }
 
 /** What a template keeps for one layout. */
@@ -216,6 +221,7 @@ export class CopybookModel {
       template: this.template?.name ?? '',
       modified: this.template !== undefined && !sameSettings(this.template.settings, this.settings()),
       templates: [...this.templates].sort((a, b) => a.localeCompare(b)),
+      shared: this.view.shared?.name ?? '',
       varying: this.view.records.varying,
       shape: this.view.shape,
       codepage: this.view.codepage,
@@ -273,6 +279,21 @@ export class CopybookModel {
 
   copybookName(): string {
     return this.view.copybookName;
+  }
+
+  /** The copybook's text, without any template a file put in front of it. */
+  copybookSource(): string {
+    return this.view.source;
+  }
+
+  /** The template the copybook file carries, if it is a template file. */
+  sharedTemplate(): TemplateFile | undefined {
+    return this.view.shared;
+  }
+
+  /** What the template in use held when it was applied or saved. */
+  appliedSettings(): TemplateSettings | undefined {
+    return this.template?.settings;
   }
 
   layoutName(): string {
