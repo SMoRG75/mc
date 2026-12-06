@@ -1,11 +1,32 @@
 import * as vscode from 'vscode';
 import { randomBytes } from 'node:crypto';
 import type { CopybookClientMessage, CopybookHostMessage } from './shared/copybookProtocol';
-import { CopybookModel, type CopybookView } from './core/copybookModel';
+import { CopybookModel, type CopybookView, type TemplateSettings } from './core/copybookModel';
 import { describeError } from './core/errors';
 import { log } from './core/log';
 
 const VIEW_TYPE = 'mainframeCommanderCopybook';
+
+/**
+ * Templates, by the copybook they were made on and then by name: every data
+ * set laid out by that copybook can use them, as File Manager's templates go
+ * with the copybook rather than the data.
+ */
+const TEMPLATES = 'copybooks.templates';
+/** Which template each tab — data set and copybook — last had in use, so Alt+F3 opens on it again. */
+const TEMPLATE_IN_USE = 'copybooks.templateInUse';
+/** How many of those are kept; the oldest go first. */
+const IN_USE_KEPT = 200;
+
+/** Where a tab keeps what it remembers, and under what. */
+export interface CopybookPlace {
+  extensionUri: vscode.Uri;
+  state: vscode.Memento;
+  /** The tab: the data set and the copybook. */
+  key: string;
+  /** The copybook alone, which its templates are filed under. */
+  copybookKey: string;
+}
 
 /**
  * Records shown through a copybook, in an editor tab of its own.
@@ -18,8 +39,8 @@ export class CopybookPanel {
 
   private readonly model: CopybookModel;
 
-  static show(extensionUri: vscode.Uri, key: string, view: CopybookView): void {
-    const existing = CopybookPanel.open.get(key);
+  static show(place: CopybookPlace, view: CopybookView): void {
+    const existing = CopybookPanel.open.get(place.key);
     if (existing) {
       existing.model.replace(view);
       existing.panel.reveal(undefined, false);
@@ -31,31 +52,153 @@ export class CopybookPanel {
       {
         enableScripts: true,
         retainContextWhenHidden: true,
-        localResourceRoots: [vscode.Uri.joinPath(extensionUri, 'dist', 'webview')],
+        localResourceRoots: [vscode.Uri.joinPath(place.extensionUri, 'dist', 'webview')],
       },
     );
-    CopybookPanel.open.set(key, new CopybookPanel(panel, extensionUri, view, key));
+    CopybookPanel.open.set(place.key, new CopybookPanel(panel, place, view));
   }
 
   private constructor(
     private readonly panel: vscode.WebviewPanel,
-    private readonly extensionUri: vscode.Uri,
+    private readonly place: CopybookPlace,
     view: CopybookView,
-    key: string,
   ) {
     this.model = new CopybookModel(view);
+    this.model.templates = Object.keys(this.templates());
+    const inUse = this.inUse()[place.key];
+    const settings = inUse === undefined ? undefined : this.templates()[inUse];
+    if (inUse !== undefined && settings) this.model.apply(inUse, settings);
     panel.webview.html = this.html();
     panel.webview.onDidReceiveMessage((msg: CopybookClientMessage) => {
-      try {
-        const answer = this.model.answer(msg);
-        if (answer) this.post(answer);
-      } catch (err) {
+      void this.receive(msg).catch((err: unknown) => {
         const { message, detail } = describeError(err);
         log.error(message, detail);
         void vscode.window.showErrorMessage(message);
-      }
+      });
     });
-    panel.onDidDispose(() => CopybookPanel.open.delete(key));
+    panel.onDidDispose(() => CopybookPanel.open.delete(place.key));
+  }
+
+  private async receive(msg: CopybookClientMessage): Promise<void> {
+    switch (msg.type) {
+      case 'useTemplate':
+        await this.useTemplate(msg.name);
+        return;
+      case 'saveTemplate':
+        await this.saveTemplate();
+        return;
+      case 'deleteTemplate':
+        await this.deleteTemplate(msg.name);
+        return;
+      default: {
+        const answer = this.model.answer(msg);
+        if (answer) this.post(answer);
+      }
+    }
+  }
+
+  private async useTemplate(name: string): Promise<void> {
+    const settings = name ? this.templates()[name] : undefined;
+    if (name && !settings) {
+      void vscode.window.showWarningMessage(`There is no template ${name} for ${this.copybookName()} any more.`);
+      this.refreshTemplates();
+      return;
+    }
+    this.model.apply(name, settings);
+    await this.rememberInUse(name);
+    this.post(this.model.init());
+  }
+
+  /** Named by the user; saving under a name another template has replaces that one, once they say so. */
+  private async saveTemplate(): Promise<void> {
+    const templates = this.templates();
+    const current = this.model.templateName();
+    const name = (await vscode.window.showInputBox({
+      title: `Save a template for ${this.copybookName()}`,
+      prompt: 'The fields shown and the filter, under a name. Every data set viewed through this copybook can use it.',
+      value: current,
+      validateInput: (value) => (value.trim() === '' ? 'A template needs a name.' : undefined),
+    }))?.trim();
+    if (!name) return;
+    if (templates[name] && name !== current) {
+      const replace = await vscode.window.showWarningMessage(
+        `There is a template ${name} for ${this.copybookName()} already. Replace it?`, { modal: true }, 'Replace',
+      );
+      if (replace !== 'Replace') return;
+    }
+    await this.storeTemplates({ ...templates, [name]: this.model.settings() });
+    this.model.saved(name);
+    await this.rememberInUse(name);
+    CopybookPanel.refreshAll(this.place.copybookKey);
+  }
+
+  private async deleteTemplate(name: string): Promise<void> {
+    const templates = this.templates();
+    if (!templates[name]) return;
+    const answer = await vscode.window.showWarningMessage(
+      `Delete template ${name} for ${this.copybookName()}?`,
+      { modal: true, detail: 'Every data set viewed through this copybook loses it. The fields and filter shown now stay as they are.' },
+      'Delete',
+    );
+    if (answer !== 'Delete') return;
+    const { [name]: _gone, ...rest } = templates;
+    await this.storeTemplates(rest);
+    for (const panel of CopybookPanel.open.values()) {
+      if (panel.place.copybookKey === this.place.copybookKey) panel.model.forget(name);
+    }
+    CopybookPanel.refreshAll(this.place.copybookKey);
+  }
+
+  /** Every open tab on this copybook lists the templates as they now are. */
+  private static refreshAll(copybookKey: string): void {
+    for (const panel of CopybookPanel.open.values()) {
+      if (panel.place.copybookKey === copybookKey) panel.refreshTemplates();
+    }
+  }
+
+  private refreshTemplates(): void {
+    this.model.templates = Object.keys(this.templates());
+    this.post(this.model.init());
+  }
+
+  private copybookName(): string {
+    return this.model.copybookName();
+  }
+
+  private templates(): Record<string, TemplateSettings> {
+    const all = this.place.state.get<unknown>(TEMPLATES);
+    const mine = all && typeof all === 'object' ? (all as Record<string, unknown>)[this.place.copybookKey] : undefined;
+    if (!mine || typeof mine !== 'object') return {};
+    const out: Record<string, TemplateSettings> = {};
+    for (const [name, value] of Object.entries(mine as Record<string, unknown>)) {
+      const t = value as Partial<TemplateSettings> | undefined;
+      if (t && typeof t.layout === 'string' && typeof t.filter === 'string' && Array.isArray(t.hidden)) {
+        out[name] = { layout: t.layout, filter: t.filter, hidden: t.hidden.filter((h): h is string => typeof h === 'string') };
+      }
+    }
+    return out;
+  }
+
+  private async storeTemplates(templates: Record<string, TemplateSettings>): Promise<void> {
+    const stored = this.place.state.get<unknown>(TEMPLATES);
+    const all = stored && typeof stored === 'object' ? { ...(stored as Record<string, unknown>) } : {};
+    if (Object.keys(templates).length > 0) all[this.place.copybookKey] = templates;
+    else delete all[this.place.copybookKey];
+    await this.place.state.update(TEMPLATES, Object.keys(all).length > 0 ? all : undefined);
+  }
+
+  private inUse(): Record<string, string> {
+    const stored = this.place.state.get<unknown>(TEMPLATE_IN_USE);
+    if (!stored || typeof stored !== 'object') return {};
+    return Object.fromEntries(Object.entries(stored as Record<string, unknown>)
+      .filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+  }
+
+  /** Re-inserted so the order is most recent last, and the oldest are the ones let go. */
+  private async rememberInUse(name: string): Promise<void> {
+    const { [this.place.key]: _old, ...rest } = this.inUse();
+    const kept = Object.entries(name ? { ...rest, [this.place.key]: name } : rest).slice(-IN_USE_KEPT);
+    await this.place.state.update(TEMPLATE_IN_USE, kept.length > 0 ? Object.fromEntries(kept) : undefined);
   }
 
   private post(message: CopybookHostMessage): void {
@@ -65,7 +208,7 @@ export class CopybookPanel {
   private html(): string {
     const webview = this.panel.webview;
     const asset = (file: string) => webview.asWebviewUri(
-      vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview', file),
+      vscode.Uri.joinPath(this.place.extensionUri, 'dist', 'webview', file),
     );
     const nonce = randomBytes(16).toString('base64');
     return `<!DOCTYPE html>

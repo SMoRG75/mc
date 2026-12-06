@@ -2,7 +2,9 @@ import type {
   CellDto, CopybookClientMessage, CopybookColumnDto, CopybookHostMessage, FieldDto,
 } from '../shared/copybookProtocol';
 import { columns, typeCode, type Column, type Item, type Layout } from './copybook';
-import { decodeRecord, tableCells } from './recordDecode';
+import { UserFacingError } from './errors';
+import { decodeRecord, tableCells, type FieldRow } from './recordDecode';
+import { parseSelection, type Selection } from './recordSelection';
 import { commonestLength, type Records } from './records';
 
 /** Most rows the view may ask for at once: a screenful several times over. */
@@ -26,22 +28,55 @@ export interface CopybookView {
 }
 
 /**
+ * What a template keeps, File Manager's way: the layout, the fields left out
+ * of it, and which records to show. Fields are kept by what they are left
+ * out of, so one added to the copybook later is shown rather than lost.
+ */
+export interface TemplateSettings {
+  layout: string;
+  hidden: string[];
+  filter: string;
+}
+
+/**
  * The host's half of the Alt+F3 view, without VS Code: the answers to what
  * the view asks. Kept apart from the panel so it can be tested, and driven
  * from a plain page while the view is being worked on.
+ *
+ * Rows and records are counted among the records the filter lets through;
+ * each comes with its number in the data set, which is what the view shows.
  */
 export class CopybookModel {
   private layout = 0;
   private columns: Column[] = [];
+  /** Labels of the columns not shown. */
+  private hidden = new Set<string>();
+  private filter = '';
+  /** The records the filter lets through, by number; undefined when there is no filter. */
+  private selected?: number[];
+  private generation = 0;
+  /** Said once, in the bar: a template or filter that no longer fits the copybook. */
+  private warnings: string[] = [];
+  /** The template in use, and what it held when it was applied or saved. */
+  private template?: { name: string; settings: TemplateSettings };
+  /** The templates saved for this copybook, by name. The panel keeps them; the view lists them. */
+  templates: string[] = [];
 
   constructor(private view: CopybookView) {
     this.choose(fitting(view));
   }
 
-  /** New bytes for the same data and copybook: Alt+F3 pressed on it again. */
+  /**
+   * New bytes for the same data and copybook: Alt+F3 pressed on it again. The
+   * fields and the filter stay, as they would on a refresh.
+   */
   replace(view: CopybookView): void {
     this.view = view;
-    this.choose(this.layout < view.layouts.length ? this.layout : fitting(view));
+    const layout = this.view.layouts.findIndex((l) => l.name === this.layoutName());
+    const { hidden, filter } = this;
+    this.choose(layout >= 0 ? layout : fitting(view));
+    this.hidden = hidden;
+    this.setFilter(filter);
   }
 
   /** The reply to a message from the view, if it needs one. */
@@ -53,24 +88,43 @@ export class CopybookModel {
         if (msg.index < 0 || msg.index >= this.view.layouts.length) return undefined;
         this.choose(msg.index);
         return this.init();
+      case 'fields':
+        this.hidden = new Set(msg.hidden.filter((label) => typeof label === 'string'));
+        this.generation++;
+        return this.init();
+      case 'filter':
+        try {
+          parseSelection(msg.filter, this.columns);
+        } catch (err) {
+          if (err instanceof UserFacingError) return { type: 'filterError', filter: msg.filter, message: err.message };
+          throw err;
+        }
+        this.warnings = [];
+        this.setFilter(msg.filter);
+        return this.init();
       case 'rows': {
         const from = Math.max(0, Math.floor(msg.from));
-        const { records } = this.view;
-        const to = Math.min(records.count, from + Math.min(MAX_ROWS, Math.max(0, msg.count)));
+        const to = Math.min(this.count(), from + Math.min(MAX_ROWS, Math.max(0, msg.count)));
         const layout = this.view.layouts[this.layout]!;
+        const shown = this.shownColumns();
         const rows: (CellDto | null)[][] = [];
+        const numbers: number[] = [];
         const lengths: number[] = [];
         for (let index = from; index < to; index++) {
-          rows.push(tableCells(decodeRecord(layout, records.at(index), this.view.codepage)).map((cell) => cell ?? null));
-          lengths.push(records.length(index));
+          const number = this.numberOf(index);
+          const cells = tableCells(decodeRecord(layout, this.view.records.at(number), this.view.codepage));
+          rows.push(shown.map((column) => cells[column] ?? null));
+          numbers.push(number);
+          lengths.push(this.view.records.length(number));
         }
-        return { type: 'rows', layout: this.layout, from, rows, lengths };
+        return { type: 'rows', generation: this.generation, from, rows, numbers, lengths };
       }
       case 'record': {
-        const { records } = this.view;
-        if (msg.index < 0 || msg.index >= records.count) return undefined;
+        if (msg.index < 0 || msg.index >= this.count()) return undefined;
+        const number = this.numberOf(msg.index);
         const layout = this.view.layouts[this.layout]!;
-        const fields: FieldDto[] = decodeRecord(layout, records.at(msg.index), this.view.codepage).map((row) => ({
+        const rows = this.withoutHidden(decodeRecord(layout, this.view.records.at(number), this.view.codepage));
+        const fields: FieldDto[] = rows.map((row) => ({
           depth: row.depth,
           label: row.label,
           picture: describePicture(row.item),
@@ -81,32 +135,170 @@ export class CopybookModel {
           cell: row.cell,
           absent: row.absent,
         }));
-        return { type: 'record', layout: this.layout, index: msg.index, length: records.length(msg.index), fields };
+        return {
+          type: 'record', generation: this.generation, index: msg.index, number,
+          length: this.view.records.length(number), fields,
+        };
       }
+      default:
+        // Templates are the panel's: they are kept in VS Code's storage.
+        return undefined;
     }
   }
 
   init(): CopybookHostMessage {
     const layout = this.view.layouts[this.layout]!;
+    const shown = this.shownColumns();
     return {
       type: 'init',
+      generation: this.generation,
       data: this.view.dataName,
       copybook: this.view.copybookName,
       layouts: this.view.layouts.map((l) => l.name),
       layout: this.layout,
-      columns: this.columns.map(columnDto),
-      records: this.view.records.count,
+      columns: shown.map((index) => columnDto(this.columns[index]!)),
+      fields: this.columns.map((column) => ({
+        label: column.label, type: typeCode(column.item), shown: !this.hidden.has(column.label),
+      })),
+      records: this.count(),
+      total: this.view.records.count,
+      filter: this.filter,
+      template: this.template?.name ?? '',
+      modified: this.template !== undefined && !sameSettings(this.template.settings, this.settings()),
+      templates: [...this.templates].sort((a, b) => a.localeCompare(b)),
       varying: this.view.records.varying,
       shape: this.view.shape,
       codepage: this.view.codepage,
-      notes: [...this.view.notes, ...layoutNotes(layout, this.view.records)],
+      notes: [...this.view.notes, ...layoutNotes(layout, this.view.records), ...this.warnings],
     };
+  }
+
+  /** What a template saved now would keep. */
+  settings(): TemplateSettings {
+    const labels = new Set(this.columns.map((column) => column.label));
+    return {
+      layout: this.layoutName(),
+      hidden: [...this.hidden].filter((label) => labels.has(label)),
+      filter: this.filter,
+    };
+  }
+
+  /**
+   * Puts a template's fields and filter in force, or with none every field
+   * and every record. A template made when the copybook was different is
+   * applied as far as it still fits, and the bar says what did not.
+   */
+  apply(name: string, settings: TemplateSettings | undefined): void {
+    if (!settings) {
+      this.template = undefined;
+      this.choose(this.layout);
+      return;
+    }
+    const layout = this.view.layouts.findIndex((l) => l.name === settings.layout);
+    this.choose(layout >= 0 ? layout : this.layout);
+    if (layout < 0) {
+      this.warnings.push(`Template ${name} is for ${settings.layout}, which ${this.view.copybookName} no longer has; it is applied to ${this.layoutName()}.`);
+    }
+    this.hidden = new Set(settings.hidden);
+    this.template = { name, settings };
+    this.setFilter(settings.filter, name);
+  }
+
+  /** The template now in use has been saved under this name. */
+  saved(name: string): void {
+    this.template = { name, settings: this.settings() };
+  }
+
+  /** The template in use; empty for none. */
+  templateName(): string {
+    return this.template?.name ?? '';
+  }
+
+  copybookName(): string {
+    return this.view.copybookName;
+  }
+
+  /** A template deleted: if it was in use, what it did stays, without its name. */
+  forget(name: string): void {
+    if (this.template?.name === name) this.template = undefined;
   }
 
   private choose(layout: number): void {
     this.layout = layout;
     this.columns = columns(this.view.layouts[layout]!);
+    this.hidden = new Set();
+    this.filter = '';
+    this.selected = undefined;
+    this.warnings = [];
+    this.generation++;
   }
+
+  /** A filter that does not parse is dropped, and the bar says why. */
+  private setFilter(filter: string, template?: string): void {
+    let selection: Selection | undefined;
+    try {
+      selection = parseSelection(filter, this.columns);
+      this.filter = selection ? filter.trim() : '';
+    } catch (err) {
+      if (!(err instanceof UserFacingError)) throw err;
+      this.warnings.push(`${template ? `Template ${template}'s filter` : 'The filter'} ${filter.trim()} is not used. ${err.message}`);
+      this.filter = '';
+    }
+    this.selected = selection ? this.select(selection) : undefined;
+    this.generation++;
+  }
+
+  /** Every record, decoded once: the filter can name any field, and where a field is depends on the record. */
+  private select(selection: Selection): number[] {
+    const layout = this.view.layouts[this.layout]!;
+    const { records, codepage } = this.view;
+    const out: number[] = [];
+    for (let number = 0; number < records.count; number++) {
+      if (selection.matches(tableCells(decodeRecord(layout, records.at(number), codepage)))) out.push(number);
+    }
+    return out;
+  }
+
+  private count(): number {
+    return this.selected ? this.selected.length : this.view.records.count;
+  }
+
+  private numberOf(index: number): number {
+    return this.selected ? this.selected[index]! : index;
+  }
+
+  private layoutName(): string {
+    return this.view.layouts[this.layout]?.name ?? '';
+  }
+
+  private shownColumns(): number[] {
+    return this.columns.flatMap((column, index) => (this.hidden.has(column.label) ? [] : [index]));
+  }
+
+  /**
+   * The one-record view without the fields left out, and without a group
+   * that then has nothing left in it to show.
+   */
+  private withoutHidden(rows: FieldRow[]): FieldRow[] {
+    if (this.hidden.size === 0) return rows;
+    const kept: FieldRow[] = [];
+    /** Groups opened above the row at hand and not written yet, outermost first. */
+    const waiting: FieldRow[] = [];
+    for (const row of rows) {
+      while (waiting.length > 0 && waiting[waiting.length - 1]!.depth >= row.depth) waiting.pop();
+      if (row.item.children.length > 0) {
+        waiting.push(row);
+      } else if (!this.hidden.has(row.label)) {
+        kept.push(...waiting.splice(0), row);
+      }
+    }
+    return kept;
+  }
+}
+
+function sameSettings(a: TemplateSettings, b: TemplateSettings): boolean {
+  return a.layout === b.layout && a.filter.trim() === b.filter.trim()
+    && a.hidden.length === b.hidden.length && a.hidden.every((label) => b.hidden.includes(label));
 }
 
 /**

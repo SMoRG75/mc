@@ -1024,7 +1024,13 @@ export class CommanderPanel {
     }
     const lrecl = provider.recordLength?.(location, entry);
 
-    CopybookPanel.show(this.context.extensionUri, `${key}|${source.location.kind}|${source.location.profile}|${source.entryId}`, {
+    const copybookId = `${source.location.kind}|${source.location.profile}|${source.entryId}`;
+    CopybookPanel.show({
+      extensionUri: this.context.extensionUri,
+      state: this.context.globalState,
+      key: `${key}|${copybookId}`,
+      copybookKey: copybookId,
+    }, {
       // A member by its whole name; a file by its own, not its path.
       dataName: location.kind === 'ds' ? entry.dto.id : entry.dto.name,
       copybookName: source.name,

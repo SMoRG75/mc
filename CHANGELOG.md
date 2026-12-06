@@ -23,6 +23,21 @@
   split on its record descriptor words; any other file is cut at the
   copybook's length. The records are decoded in `mc.view.ebcdicCodepage`, as
   `Shift+F3` does.
+- **Templates in the copybook view, as in File Manager.** Above the table,
+  **Fields** (or `F`) chooses which fields to show — in the table and in the
+  one-record view — and **Filter** (or `/`) which records:
+  `CUST-STATUS = 'A' AND CUST-BALANCE > 1000`. Comparisons are `=` `<>` `>`
+  `<` `>=` `<=` and `CONTAINS` (or `EQ` `NE` `GT` `LT` `GE` `LE` `CO`), joined
+  with `AND`, `OR`, `NOT` and brackets. A number compares as a number, digit
+  for digit however long the packed field; text in quotes as text, trailing
+  blanks ignored. A field in a table named without subscripts matches when any
+  occurrence does; `SALES(3)` is that one. A field shown in red never matches.
+  The bar counts the records let through, and each keeps its own record number.
+  **Save…** keeps the fields and the filter under a name, for every data set
+  viewed through that copybook; the template list puts one back, marks it
+  `(changed)` once it no longer matches, and `Alt+F3` opens a data set on the
+  template it last had. A template made before the copybook changed is applied
+  as far as it still fits, and the bar says what did not.
 
 ## 1.3.0 — 2026-11-26
 

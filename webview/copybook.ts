@@ -1,5 +1,5 @@
 import type {
-  CellDto, CopybookClientMessage, CopybookColumnDto, CopybookHostMessage, FieldDto,
+  CellDto, CopybookClientMessage, CopybookColumnDto, CopybookHostMessage, FieldChoiceDto, FieldDto,
 } from '../src/shared/copybookProtocol';
 
 /**
@@ -9,6 +9,9 @@ import type {
  * for rows as they scroll into view. Enter on a row shows that record alone,
  * a field a line with its groups around it, which is where a long record or a
  * table inside one is readable at all.
+ *
+ * Above the table, File Manager's template: which fields to show, which
+ * records to show, and a name to keep the two under.
  */
 
 interface VsCodeApi { postMessage(message: CopybookClientMessage): void }
@@ -24,7 +27,7 @@ const RECORD_NUMBER_WIDTH = 9;
 /** Bytes in a record, shown when they differ: 32760 at most. */
 const LENGTH_WIDTH = 5;
 
-interface Block { rows: (CellDto | null)[][]; lengths: number[] }
+interface Block { rows: (CellDto | null)[][]; numbers: number[]; lengths: number[] }
 
 type Init = Extract<CopybookHostMessage, { type: 'init' }>;
 
@@ -47,6 +50,14 @@ class CopybookView {
   private shown = -1;
 
   private readonly bar = el('div', 'cb-bar');
+  private readonly tools = el('div', 'cb-tools');
+  private readonly templateSelect = el('select', 'cb-layout cb-template');
+  private readonly saveButton = el('button', 'cb-button', 'Save…');
+  private readonly deleteButton = el('button', 'cb-button', 'Delete');
+  private readonly fieldsButton = el('button', 'cb-button');
+  private readonly filterInput = el('input', 'cb-filter');
+  private readonly filterError = el('div', 'cb-filter-error');
+  private readonly chooser = el('div', 'cb-chooser');
   private readonly notes = el('div', 'cb-notes');
   private readonly table = el('div', 'cb-table');
   private readonly canvas = el('div', 'cb-canvas');
@@ -61,7 +72,8 @@ class CopybookView {
     this.single.tabIndex = 0;
     this.canvas.append(this.head, this.body);
     this.table.append(this.canvas);
-    root.append(this.bar, this.notes, this.table, this.single, this.keys);
+    this.buildTools();
+    root.append(this.bar, this.tools, this.filterError, this.chooser, this.notes, this.table, this.single, this.keys);
 
     this.table.addEventListener('scroll', () => this.paint());
     new ResizeObserver(() => this.paint()).observe(this.table);
@@ -82,6 +94,7 @@ class CopybookView {
     switch (msg.type) {
       case 'init':
         this.init = msg;
+        this.filterError.hidden = true;
         this.blocks.clear();
         this.asked.clear();
         this.cursor = Math.min(this.cursor, Math.max(0, msg.records - 1));
@@ -89,10 +102,12 @@ class CopybookView {
         if (this.mode === 'record') this.showRecord(this.cursor);
         return;
       case 'rows':
-        if (msg.layout !== this.init?.layout) return;
+        if (msg.generation !== this.init?.generation) return;
         for (let at = 0; at < msg.rows.length; at += BLOCK) {
           this.blocks.set((msg.from + at) / BLOCK, {
-            rows: msg.rows.slice(at, at + BLOCK), lengths: msg.lengths.slice(at, at + BLOCK),
+            rows: msg.rows.slice(at, at + BLOCK),
+            numbers: msg.numbers.slice(at, at + BLOCK),
+            lengths: msg.lengths.slice(at, at + BLOCK),
           });
         }
         while (this.blocks.size > KEPT_BLOCKS) this.blocks.delete(this.blocks.keys().next().value!);
@@ -100,7 +115,14 @@ class CopybookView {
         this.paint();
         return;
       case 'record':
-        if (msg.layout === this.init?.layout && msg.index === this.shown) this.renderRecord(msg.index, msg.length, msg.fields);
+        if (msg.generation === this.init?.generation && msg.index === this.shown) {
+          this.renderRecord(msg.index, msg.number, msg.length, msg.fields);
+        }
+        return;
+      case 'filterError':
+        this.filterError.textContent = msg.message;
+        this.filterError.hidden = false;
+        this.filterInput.focus();
         return;
     }
   }
@@ -132,11 +154,15 @@ class CopybookView {
     }
     this.bar.append(el('span', 'cb-spacer'));
     const shape = init.shape ? ` · ${init.shape}` : '';
-    this.bar.append(el('span', 'cb-dim', `${count(init.records)} record${init.records === 1 ? '' : 's'}${shape} · ${init.codepage}`));
+    const records = init.filter
+      ? `${count(init.records)} of ${count(init.total)} record${init.total === 1 ? '' : 's'}`
+      : `${count(init.total)} record${init.total === 1 ? '' : 's'}`;
+    this.bar.append(el('span', 'cb-dim', `${records}${shape} · ${init.codepage}`));
     const toggle = el('button', 'cb-button', this.mode === 'table' ? 'One record' : 'Table');
     toggle.addEventListener('click', () => (this.mode === 'table' ? this.showRecord(this.cursor) : this.showTable()));
     this.bar.append(toggle);
 
+    this.renderTools();
     this.notes.replaceChildren(...init.notes.map((note) => el('div', 'cb-note', note)));
     this.notes.hidden = init.notes.length === 0;
 
@@ -154,9 +180,12 @@ class CopybookView {
     const button = this.bar.querySelector('button');
     if (button) button.textContent = this.mode === 'table' ? 'One record' : 'Table';
     this.keys.textContent = this.mode === 'table'
-      ? '↑ ↓ PgUp PgDn Home End move · Enter shows the record alone · red fields do not hold what their picture says: their bytes are shown in hex'
+      ? '↑ ↓ PgUp PgDn Home End move · Enter shows the record alone · F fields · / filter · red fields do not hold what their picture says: their bytes are shown in hex'
       : '← → previous and next record · Home End first and last · Esc or Enter back to the table';
-    (this.mode === 'table' ? this.table : this.single).focus({ preventScroll: true });
+    // Ticking a field redraws everything; the chooser keeps the keyboard.
+    if (!this.chooser.contains(document.activeElement)) {
+      (this.mode === 'table' ? this.table : this.single).focus({ preventScroll: true });
+    }
   }
 
   /* ---------------------------------------------------------------- */
@@ -202,8 +231,9 @@ class CopybookView {
       const row = el('div', index === this.cursor ? 'cb-row cb-cursor' : 'cb-row');
       row.style.top = `${index * ROW_HEIGHT}px`;
       row.dataset.index = String(index);
-      row.append(cell(String(index + 1), RECORD_NUMBER_WIDTH, 'cb-recno'));
       const block = this.block(index);
+      const number = block?.numbers[index % BLOCK];
+      row.append(cell(number === undefined ? '' : String(number + 1), RECORD_NUMBER_WIDTH, 'cb-recno'));
       const cells = block?.rows[index % BLOCK];
       if (init.varying) row.append(cell(block ? String(block.lengths[index % BLOCK] ?? '') : '', LENGTH_WIDTH, 'cb-num cb-dim'));
       init.columns.forEach((column, at) => {
@@ -269,7 +299,7 @@ class CopybookView {
     this.moveTo(this.cursor);
   }
 
-  private renderRecord(index: number, length: number, fields: FieldDto[]): void {
+  private renderRecord(index: number, number: number, length: number, fields: FieldDto[]): void {
     const init = this.init!;
     const heading = el('div', 'cb-record-head');
     const previous = el('button', 'cb-button', '◀');
@@ -280,7 +310,8 @@ class CopybookView {
     next.addEventListener('click', () => this.showRecord(index + 1));
     heading.append(
       previous,
-      el('span', '', `Record ${count(index + 1)} of ${count(init.records)}`),
+      el('span', '', `Record ${count(number + 1)} of ${count(init.total)}`),
+      ...(init.filter ? [el('span', 'cb-dim', `${count(index + 1)} of ${count(init.records)} the filter lets through`)] : []),
       next,
       el('span', 'cb-dim', `${count(length)} bytes`),
     );
@@ -325,7 +356,15 @@ class CopybookView {
 
   private key(event: KeyboardEvent): void {
     const init = this.init;
-    if (!init || (event.target as HTMLElement).tagName === 'SELECT') return;
+    if (!init) return;
+    if (!this.chooser.hidden) {
+      if (event.key === 'Escape') {
+        this.closeChooser();
+        event.preventDefault();
+      }
+      return;
+    }
+    if (['SELECT', 'INPUT', 'BUTTON'].includes((event.target as HTMLElement).tagName)) return;
     const page = Math.max(1, Math.floor(this.table.clientHeight / ROW_HEIGHT) - 3);
     const handled = this.mode === 'table'
       ? this.tableKey(event.key, page)
@@ -345,8 +384,116 @@ class CopybookView {
       case 'Home': this.moveTo(0); return true;
       case 'End': this.moveTo(this.init!.records - 1); return true;
       case 'Enter': this.showRecord(this.cursor); return true;
+      case 'f': case 'F': this.openChooser(); return true;
+      case '/': this.filterInput.focus(); this.filterInput.select(); return true;
       default: return false;
     }
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* the template: fields, filter, and a name for the two              */
+  /* ---------------------------------------------------------------- */
+
+  private buildTools(): void {
+    this.templateSelect.title = 'The fields and filter saved under a name, for every data set viewed through this copybook';
+    this.templateSelect.addEventListener('change', () => send({ type: 'useTemplate', name: this.templateSelect.value }));
+    this.saveButton.title = 'Save the fields shown and the filter as a template';
+    this.saveButton.addEventListener('click', () => send({ type: 'saveTemplate' }));
+    this.deleteButton.addEventListener('click', () => {
+      if (this.init?.template) send({ type: 'deleteTemplate', name: this.init.template });
+    });
+    this.fieldsButton.title = 'Choose the fields to show (F)';
+    this.fieldsButton.addEventListener('click', () => (this.chooser.hidden ? this.openChooser() : this.closeChooser()));
+
+    this.filterInput.type = 'text';
+    this.filterInput.spellcheck = false;
+    this.filterInput.placeholder = "Show records where…  CUST-STATUS = 'A' AND CUST-BALANCE > 1000";
+    this.filterInput.title = 'Comparisons = <> > < >= <= CONTAINS, joined with AND, OR, NOT and ( ). '
+      + 'A number compares as a number, text in quotes as text. A table field without subscripts matches any occurrence. '
+      + 'Enter applies; empty shows every record; Esc goes back to the table.';
+    this.filterInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        send({ type: 'filter', filter: this.filterInput.value });
+        event.preventDefault();
+      } else if (event.key === 'Escape') {
+        this.filterInput.value = this.init?.filter ?? '';
+        this.filterError.hidden = true;
+        (this.mode === 'table' ? this.table : this.single).focus({ preventScroll: true });
+        event.preventDefault();
+      }
+    });
+
+    this.chooser.hidden = true;
+    this.filterError.hidden = true;
+    this.tools.append(
+      el('span', 'cb-dim', 'Template'), this.templateSelect, this.saveButton, this.deleteButton,
+      this.fieldsButton, el('span', 'cb-dim cb-filter-label', 'Filter'), this.filterInput,
+    );
+  }
+
+  private renderTools(): void {
+    const init = this.init!;
+    const none = el('option', '', '(none) all fields, all records');
+    none.value = '';
+    const options = [none, ...init.templates.map((name) => {
+      const option = el('option', '', name === init.template && init.modified ? `${name} (changed)` : name);
+      option.value = name;
+      return option;
+    })];
+    this.templateSelect.replaceChildren(...options);
+    this.templateSelect.value = init.template;
+    this.deleteButton.disabled = init.template === '';
+    this.deleteButton.title = init.template ? `Delete template ${init.template}` : 'No template is in use';
+    const shown = init.fields.filter((field) => field.shown).length;
+    this.fieldsButton.textContent = shown === init.fields.length ? 'Fields: all' : `Fields: ${shown} of ${init.fields.length}`;
+    this.filterInput.value = init.filter;
+    this.filterInput.classList.toggle('cb-filter-on', init.filter !== '');
+    if (!this.chooser.hidden) this.renderChooser();
+  }
+
+  private openChooser(): void {
+    this.chooser.hidden = false;
+    this.renderChooser();
+    this.chooser.querySelector<HTMLInputElement>('input[type=checkbox]')?.focus();
+  }
+
+  private closeChooser(): void {
+    this.chooser.hidden = true;
+    (this.mode === 'table' ? this.table : this.single).focus({ preventScroll: true });
+  }
+
+  private renderChooser(): void {
+    const init = this.init!;
+    const fields = init.fields;
+    const hiddenWith = (change: (field: FieldChoiceDto) => boolean) =>
+      fields.filter((field) => !change(field)).map((field) => field.label);
+    const head = el('div', 'cb-chooser-head');
+    const all = el('button', 'cb-button', 'All');
+    all.addEventListener('click', () => send({ type: 'fields', hidden: [] }));
+    const nothing = el('button', 'cb-button', 'None');
+    nothing.addEventListener('click', () => send({ type: 'fields', hidden: fields.map((field) => field.label) }));
+    const close = el('button', 'cb-button', 'Close');
+    close.addEventListener('click', () => this.closeChooser());
+    head.append(el('span', 'cb-dim', 'Fields to show'), el('span', 'cb-spacer'), all, nothing, close);
+
+    const list = el('div', 'cb-chooser-list');
+    for (const field of fields) {
+      const label = el('label', 'cb-choice');
+      const box = el('input');
+      box.type = 'checkbox';
+      box.checked = field.shown;
+      box.addEventListener('change', () => send({
+        type: 'fields', hidden: hiddenWith((f) => (f.label === field.label ? box.checked : f.shown)),
+      }));
+      label.append(box, el('span', '', field.label), el('span', 'cb-dim', field.type));
+      list.append(label);
+    }
+    const scroll = this.chooser.querySelector('.cb-chooser-list')?.scrollTop ?? 0;
+    const focused = (document.activeElement as HTMLElement | null)?.closest('.cb-choice');
+    const focusAt = focused ? [...this.chooser.querySelectorAll('.cb-choice')].indexOf(focused) : -1;
+    this.chooser.replaceChildren(head, list);
+    list.scrollTop = scroll;
+    if (focusAt >= 0) list.querySelectorAll<HTMLInputElement>('input')[focusAt]?.focus({ preventScroll: true });
   }
 
   private recordKey(key: string): boolean {
