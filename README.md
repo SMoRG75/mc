@@ -347,7 +347,7 @@ special case, just `source.readTo()` streaming into `target.writeFrom()`.
 
 ## Status
 
-1.2. All four worlds — local disk, MVS, USS and JES — are written against the
+1.4. All four worlds — local disk, MVS, USS and JES — are written against the
 Zowe v8 API and tested against a real z/OSMF (IBM Z Xplore) with
 `npm run test:host`, alongside the unit tests for the parts that can lose data
 quietly: the EBCDIC tables, LRECL fitting, transfer-mode choice and error
@@ -384,7 +384,9 @@ Known limitations:
 moving files and folders with F6. 1.2 adds RSE API profiles beside the z/OSMF
 ones, for everything but the console. 1.3 gives the command line a history,
 makes `cd` read data set names as ISPF does, shapes a new data set for the
-file copied into it, and never sends a refused password twice. What changed is in the
+file copied into it, and never sends a refused password twice. 1.4 lays a
+data set's records out by a COBOL copybook with `Alt+F3`, as File Manager
+does, with templates to share. What changed is in the
 [CHANGELOG](CHANGELOG.md); the designs of the two commands, and what was
 measured on a host for them, are in [docs/tso-commands.md](docs/tso-commands.md)
 and [docs/console-commands.md](docs/console-commands.md).

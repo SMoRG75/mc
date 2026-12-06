@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.4.0 — 2026-12-06
+
+File Manager's record view in a tab of mc: `Alt+F3` lays a data set's records
+out by a COBOL copybook, with templates to choose fields and filter records,
+a layout for each kind of record, and templates a team can share as
+copybooks in its own library.
 
 - **Records through a copybook, as in File Manager.** `Alt+F3` on a data set
   lays its records out by a COBOL copybook: a record a row and a field a
@@ -58,6 +63,17 @@
   changed since is picked up the next time `Alt+F3` reads it. As in File
   Manager, the template is a data set the team reads, rather than something
   kept in each person's VS Code.
+- cross-spawn is at 7.1.2 and minimatch at 11.0.10, out of reach of a
+  command-injection advisory on Windows and a quadratic-time pattern advisory;
+  both come in with the bundled Zowe SDK.
+
+### Known limitations
+
+- A VB data set on an `rse` profile cannot be laid out: RSE API has no record
+  mode, and a binary read loses where each record ends. FB data sets work on
+  both kinds of profile.
+- Copybooks are COBOL. PL/I and assembler record descriptions are not read.
+- **Export…** saves on the PC; `F5` takes the file on to a library.
 
 ## 1.3.0 — 2026-11-26
 
