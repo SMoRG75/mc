@@ -5,7 +5,7 @@ import {
   type ClientMessage, type DatasetSpec, type HostMessage, type ListingDto, type PaneId, type PaneKind,
   type PaneLocation, type SearchHitDto, type SearchQuery, type TransferJobDto, type TransferOptions,
 } from './shared/protocol';
-import type { Entry, NewFile, PaneProvider, ProviderRegistry } from './core/provider';
+import type { Entry, Locate, NewFile, PaneProvider, ProviderRegistry } from './core/provider';
 import { asHistory, trimmed, withCommand } from './shared/commandHistory';
 import { TransferQueue, type TransferRequest } from './core/transferQueue';
 import { planCopy, removeMovedFolders, type ConflictAnswer, type MovedFolder } from './core/treeCopy';
@@ -87,6 +87,11 @@ interface PaneState {
    * F2 would yank the cursor back from wherever the user had moved it.
    */
   restore?: string;
+  /**
+   * The part of `location` that `l` narrowed the listing to. F2 keeps it;
+   * moving anywhere, and `l` on its own, drop it.
+   */
+  locate?: Locate;
   /** Cancels the in-flight listing when the user navigates away from it. */
   inFlight?: AbortController;
   /** Where the webview's header stands: the last location it was sent. */
@@ -443,7 +448,8 @@ export class CommanderPanel {
   /* actions                                                           */
   /* ---------------------------------------------------------------- */
 
-  private async refresh(pane: PaneId): Promise<void> {
+  /** `toFirst`: with nothing to restore, the cursor goes to the first row — where `l` landed. */
+  private async refresh(pane: PaneId, toFirst = false): Promise<void> {
     const state = this.panes[pane];
     state.inFlight?.abort();
     const controller = new AbortController();
@@ -452,7 +458,8 @@ export class CommanderPanel {
     this.post({ type: 'busy', pane, busy: true });
     try {
       const provider = this.provider(pane);
-      const listing = await provider.list(state.location, controller.signal);
+      const { locate } = state;
+      const listing = await provider.list(state.location, controller.signal, locate ? { locate } : undefined);
       if (controller.signal.aborted) return;
       state.entries = listing.entries;
       this.post({
@@ -460,7 +467,7 @@ export class CommanderPanel {
         pane,
         listing: {
           location: state.location,
-          title: listing.title,
+          title: locate ? `${listing.title} · ${locate.label}` : listing.title,
           columns: listing.columns,
           entries: listing.entries.map((e) => e.dto),
           status: listing.status,
@@ -468,7 +475,7 @@ export class CommanderPanel {
           capabilities: provider.capabilities(state.location),
           views: listing.views,
           filter: listing.filter,
-          cursor: state.restore,
+          cursor: state.restore ?? (toFirst ? listing.entries[0]?.dto.id : undefined),
         },
       });
       state.shown = state.location;
@@ -509,6 +516,7 @@ export class CommanderPanel {
   private goTo(pane: PaneId, location: PaneLocation): void {
     const state = this.panes[pane];
     state.location = location;
+    state.locate = undefined;
     state.lastByKind[location.kind] = location;
     state.restore = state.history.recall(location);
     state.cursor = state.restore;
@@ -1151,6 +1159,25 @@ export class CommanderPanel {
       case 'refresh':
         await this.refresh(pane);
         return;
+      case 'l':
+      case 'locate': {
+        // ISPF's L in a member or data set list, asked of the host: a library
+        // of thousands of members is listed a page at a time, and the one
+        // wanted is seldom on the first.
+        const state = this.panes[pane];
+        if (argument) {
+          const provider = this.provider(pane);
+          if (!provider.locate) {
+            throw new UserFacingError('l works in a data set pane.', 'Ctrl+S narrows the rows listed here.');
+          }
+          state.locate = await provider.locate(state.location, argument);
+        } else {
+          // On its own: the whole of it again, from the top.
+          state.locate = undefined;
+        }
+        await this.refresh(pane, true);
+        return;
+      }
       case 'history':
         if (!argument) {
           this.post({ type: 'showHistory' });
@@ -1182,7 +1209,7 @@ export class CommanderPanel {
         await this.runConsole(pane, argument, line.trim());
         return;
       default:
-        throw new Error(`Unknown command '${verb}'. Known commands: cd, submit, recall, refresh, history, tso, console (or /).`);
+        throw new Error(`Unknown command '${verb}'. Known commands: cd, l (locate), submit, recall, refresh, history, tso, console (or /).`);
     }
   }
 

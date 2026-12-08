@@ -68,6 +68,22 @@ export interface ListOptions {
    * and say so; a copy of a whole folder must not quietly leave the rest behind.
    */
   all?: boolean;
+  /** `l` on the command line: list part of the location, from `locate`. */
+  locate?: Locate;
+}
+
+/**
+ * Part of a location, the way ISPF's `L` narrows a member or data set list:
+ * from a name onwards, or only the names matching a pattern. Asked of the host,
+ * so a library of twenty thousand members is as quick to search as to open.
+ */
+export interface Locate {
+  /** The first name to list: this one, or the one that would follow it. */
+  from?: string;
+  /** Only the names matching it, `*` and `%` as in ISPF. */
+  pattern?: string;
+  /** What the pane's title says about it — `from PAYCPY`, `matching PAY*`. */
+  label: string;
 }
 
 /** What a text file's lines need of a record: what a new data set for it is shaped by. */
@@ -142,6 +158,13 @@ export interface PaneProvider {
    * at all but a level of qualifiers.
    */
   resolve?(loc: PaneLocation, argument: string): Destination | Promise<Destination>;
+
+  /**
+   * What `l <text>` lists here, or a UserFacingError for text that cannot be
+   * looked for. Left out, the pane has no `l`: only a provider whose host can
+   * start a listing part-way has anything to add to Ctrl+S.
+   */
+  locate?(loc: PaneLocation, text: string): Locate | Promise<Locate>;
 
   /**
    * Where the filter dialog's answers point. `values` is keyed by the field ids

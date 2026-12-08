@@ -226,10 +226,11 @@ function rseApi(rse: RsePlugin, mvs: RseMvs, uss: RseUss, jes: RseJes): ZosApi {
   return {
     List: {
       dataSet: (_session, filter, options) => mvs.dataSet(filter, options),
-      // Without the cap: the plug-in turns it into a range, which RSE API only
-      // takes from 1.1.6 and refuses below. The pane cuts the list to a page.
+      // Without the cap or `l`'s start: the plug-in turns them into a range,
+      // which RSE API only takes from 1.1.6 and refuses below. The pane cuts
+      // the list to a page, from the start. A pattern it takes at any level.
       allMembers: (_session, dataSetName, options) =>
-        mvs.allMembers(dataSetName, { ...options, maxLength: undefined }),
+        mvs.allMembers(dataSetName, { ...options, maxLength: undefined, start: undefined }),
       // The plug-in lists a whole directory; the pane cuts it to a page.
       fileList: (_session, path) => isRoot(path) ? listRoot(rse, mvs.getSession()) : uss.fileList(path),
     },

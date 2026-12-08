@@ -362,7 +362,8 @@ Known limitations:
 - A directory with many thousands of entries lists slowly on some systems:
   z/OSMF builds a listing one entry at a time, about 30 ms each on Z Xplore,
   and gives up after 30 seconds. A pane asks only for `mc.list.pageSize`
-  entries; lower it, or `cd` straight to where you are going.
+  entries; lower it, `cd` straight to where you are going, or in a library
+  `l` to the member — `l PAYCPY` lists from it on, `l PAY*` only those.
 - Transfers run in parallel. Concurrent listings were shown to collide over
   the user's ISPF profile and are sent one at a time; concurrent reads were
   measured not to, concurrent writes have not been measured.

@@ -7,7 +7,7 @@ import type {
   Capabilities, ColumnDef, DatasetSpec, PaneLocation, TransferOptions,
 } from '../shared/protocol';
 import type {
-  Destination, Entry, FolderShape, Listing, ListOptions, NewFile, PaneProvider, SourceItem, TextShape,
+  Destination, Entry, FolderShape, Listing, ListOptions, Locate, NewFile, PaneProvider, SourceItem, TextShape,
 } from '../core/provider';
 import type { SessionManager } from '../zowe/sessions';
 import { CredentialsRefused, describeError, UserFacingError } from '../core/errors';
@@ -94,8 +94,43 @@ export class DsProvider implements PaneProvider {
     signal.throwIfAborted();
     const limit = options?.all ? Infinity : this.settings.pageSize();
     return isFilter(loc.path)
-      ? this.listDataSets(host, loc.path || this.defaultFilter(host.session), limit, signal)
-      : this.listMembers(host, loc.path, limit, signal);
+      ? this.listDataSets(host, loc.path || this.defaultFilter(host.session), limit, signal, options?.locate)
+      : this.listMembers(host, loc.path, limit, signal, options?.locate);
+  }
+
+  /**
+   * `l` as in ISPF. Inside a PDS a member name to start from, or with `*` or
+   * `%` a pattern of them; at the data set level a name to start from, which
+   * gets the qualifiers the filter fixes when it leaves them out — under
+   * IBMUSER.*, `l PAY` starts at IBMUSER.PAY.
+   */
+  async locate(loc: PaneLocation, text: string): Promise<Locate> {
+    const typed = text.trim();
+    const name = typed.replace(/^'(.*)'$/, '$1').toUpperCase();
+    const wild = /[*%]/.test(name);
+    if (!isFilter(loc.path)) {
+      if (!/^[A-Z0-9$#@*%]+$/.test(name) || (!wild && name.length > 8)) {
+        throw new UserFacingError(
+          `'${typed}' is not a member name.`,
+          'A member name is 1 to 8 letters, digits, $, # or @. With * or % it is a pattern, as in l PAY*.',
+        );
+      }
+      return wild ? { pattern: name, label: `matching ${name}` } : { from: name, label: `from ${name}` };
+    }
+    if (wild) {
+      throw new UserFacingError(
+        `'${typed}' would be a new filter.`,
+        `cd ${name} lists it. At the data set level, l takes a name to start from.`,
+      );
+    }
+    if (!/^[A-Z0-9$#@.-]+$/.test(name)) throw new UserFacingError(`'${typed}' is not a data set name.`);
+    const filter = (loc.path || this.defaultFilter((await this.sessions.host(this.kind, loc.profile)).session))
+      .toUpperCase();
+    const cut = filter.search(/[*%]/);
+    const literal = cut < 0 ? filter : filter.slice(0, cut);
+    const qualifiers = literal.slice(0, literal.lastIndexOf('.') + 1);
+    const from = name.startsWith(qualifiers) ? name : qualifiers + name;
+    return { from, label: `from ${from}` };
   }
 
   /**
@@ -114,11 +149,12 @@ export class DsProvider implements PaneProvider {
   }
 
   private async listDataSets(
-    host: ZosHost, filter: string, limit: number, signal: AbortSignal,
+    host: ZosHost, filter: string, limit: number, signal: AbortSignal, locate?: Locate,
   ): Promise<Listing> {
-    const { response, withAttributes } = await this.listWithAttributeFallback(host, filter, limit, signal);
+    const { response, withAttributes } = await this.listWithAttributeFallback(
+      host, filter, limit, signal, locate?.from);
     signal.throwIfAborted();
-    const items = (response.apiResponse?.items ?? []) as ZosmfDataSet[];
+    const items = fromOnwards((response.apiResponse?.items ?? []) as ZosmfDataSet[], locate, (d) => d.dsname);
 
     const entries: Entry<DsRef>[] = items.slice(0, limit).map((item) => {
       const migrated = isMigrated(item);
@@ -171,11 +207,11 @@ export class DsProvider implements PaneProvider {
    * re-thrown only if the plain listing fails too, since that one is real.
    */
   private async listWithAttributeFallback(
-    { session, api }: ZosHost, filter: string, limit: number, signal: AbortSignal,
+    { session, api }: ZosHost, filter: string, limit: number, signal: AbortSignal, start?: string,
   ): Promise<{ response: IZosFilesResponse; withAttributes: boolean }> {
     // No more than the pane shows, and one to tell whether there was more:
     // z/OSMF builds the list in TSO and gives up on it after 30 seconds.
-    const cap = capped(limit);
+    const cap = { ...capped(limit), ...(start ? { start } : {}) };
     try {
       const response = await this.sessions.fileService(session, () =>
         api.List.dataSet(session, filter, { attributes: true, ...cap }), signal);
@@ -199,17 +235,21 @@ export class DsProvider implements PaneProvider {
   }
 
   private async listMembers(
-    host: ZosHost, dsname: string, limit: number, signal: AbortSignal,
+    host: ZosHost, dsname: string, limit: number, signal: AbortSignal, locate?: Locate,
   ): Promise<Listing> {
     const { session, api } = host;
+    const part = {
+      ...(locate?.from ? { start: locate.from } : {}),
+      ...(locate?.pattern ? { pattern: locate.pattern } : {}),
+    };
     const [members, attributes] = await Promise.all([
       this.sessions.fileService(session, () =>
-        api.List.allMembers(session, dsname, { attributes: true, ...capped(limit) }), signal),
+        api.List.allMembers(session, dsname, { attributes: true, ...capped(limit), ...part }), signal),
       this.attributes(host, dsname).catch(() => undefined),
     ]);
     signal.throwIfAborted();
 
-    const items = (members.apiResponse?.items ?? []) as ZosmfMember[];
+    const items = fromOnwards((members.apiResponse?.items ?? []) as ZosmfMember[], locate, (m) => m.member);
     const load = isLoadLibrary(attributes?.recfm, items);
 
     const entries: Entry<DsRef>[] = items.slice(0, limit).map((item) => ({
@@ -961,6 +1001,33 @@ function isPartitioned(dsorg: string | undefined): boolean {
 function counted(found: number, limit: number, noun: string): string {
   const shown = found > limit ? `${limit}+` : String(found);
   return `${shown} ${noun}${found === 1 ? '' : 's'}`;
+}
+
+/**
+ * The names from `locate.from` onwards. z/OSMF starts there itself; RSE API
+ * sends the whole list, which is then cut here, so the two hosts list alike.
+ */
+function fromOnwards<T>(items: T[], locate: Locate | undefined, name: (item: T) => string): T[] {
+  const from = locate?.from;
+  return from ? items.filter((item) => collate(name(item), from) >= 0) : items;
+}
+
+/**
+ * The order z/OS keeps names in, which is EBCDIC's: `.` `$` `-` `#` `@`, then
+ * the letters, then the digits. A plain string compare puts the digits first.
+ */
+const COLLATING = '.$-#@ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+
+export function collate(a: string, b: string): number {
+  const rank = (c: string) => {
+    const at = COLLATING.indexOf(c);
+    return at < 0 ? COLLATING.length + c.charCodeAt(0) : at;
+  };
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    const d = rank(a[i]!) - rank(b[i]!);
+    if (d !== 0) return d;
+  }
+  return a.length - b.length;
 }
 
 /** `limit` entries and one more to tell whether there were more; all of them for no limit. */

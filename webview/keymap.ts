@@ -146,6 +146,7 @@ export const SHORTCUTS: readonly {
     rows: [
       ['Ctrl+L', 'Go to the command line'],
       ['cd <path>', 'Go there in the active pane'],
+      ['l <name>', 'Locate, as L in ISPF: list a library from that member on — l PAY* lists only those, l alone all again'],
       ['submit <name>', 'Submit that row'],
       ['recall <name>', 'Recall a migrated data set — Enter on one asks'],
       ['refresh', 'Same as F2'],

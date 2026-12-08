@@ -159,6 +159,21 @@ test('Alt+F7 finds text in a member, with the line it is on', async () => {
   assert.equal(hit.line, 2);
 });
 
+// The start and the pattern are the host's to apply — z/OSMF's query
+// parameters, RSE API's member pattern — and over RSE API a start is cut here.
+test('l lists a library from a member on, and l with a wildcard only those', async () => {
+  for (const name of ['MCTLOCA', 'MCTLOCB', 'MCTLOCC']) {
+    await ds.write(inside, name, Buffer.from('x\n'), options(), signal());
+  }
+  const from = await ds.locate!(inside, 'mctlocb');
+  const fromB = (await ds.list(inside, signal(), { locate: from })).entries.map((e) => e.dto.name);
+  assert.deepEqual(fromB.slice(0, 2), ['MCTLOCB', 'MCTLOCC']);
+
+  const matching = await ds.locate!(inside, 'MCTLOC*');
+  const only = (await ds.list(inside, signal(), { locate: matching })).entries.map((e) => e.dto.name);
+  assert.deepEqual(only, ['MCTLOCA', 'MCTLOCB', 'MCTLOCC']);
+});
+
 /** Runs planned transfers to the end, returning the errors of any that failed. */
 function runAll(requests: TransferRequest[]): Promise<string[]> {
   if (requests.length === 0) return Promise.resolve([]);
