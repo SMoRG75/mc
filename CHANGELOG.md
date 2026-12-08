@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.4.1 — 2026-12-08
+
+- **`l` finds a member in a library of thousands, as `L` does in ISPF.** A
+  pane lists `mc.list.pageSize` members at a time, so one far down a big
+  library could not be reached. `l PAYCPY` on the command line lists the
+  library from that member on, with the cursor on it; `l PAY*` lists only the
+  members that match; `l` on its own lists everything again. z/OSMF does the
+  work, so it is as quick in a library of twenty thousand members as in one of
+  twenty. In a list of data sets, `l PAY` starts at the name under the
+  filter's qualifiers — `IBMUSER.PAY` under `IBMUSER.*`. `F2` keeps what `l`
+  narrowed the list to; moving anywhere else drops it. RSE API can start a
+  member list part-way only from 1.1.6, so on an `rse` profile the whole list
+  is fetched, as before, and cut at the member.
+- The heading of the `Alt+F3` view no longer lets the records show through
+  when they are scrolled under it. Many themes give section headers a
+  see-through colour, and the record numbers and the single-record field
+  table were drawn in it too.
+
 ## 1.4.0 — 2026-12-06
 
 File Manager's record view in a tab of mc: `Alt+F3` lays a data set's records
