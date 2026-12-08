@@ -8,6 +8,9 @@
   --line: var(--vscode-panel-border, rgba(128, 128, 128, .35));
   --invalid: var(--vscode-editorError-foreground, #f14c4c);
   --head: var(--vscode-sideBarSectionHeader-background, var(--vscode-editor-background));
+  /* The section-header colour is see-through in many themes, so lay it over
+     the editor background: sticky cells must hide what scrolls under them. */
+  --head-fill: linear-gradient(var(--head), var(--head)), var(--vscode-editor-background);
 }
 
 * { box-sizing: border-box; }
@@ -134,7 +137,7 @@ html, body {
   position: sticky;
   top: 0;
   z-index: 2;
-  background: var(--head);
+  background: var(--head-fill);
   border-bottom: 1px solid var(--line);
 }
 .cb-names { font-weight: 600; }
@@ -168,7 +171,7 @@ html, body {
   left: 0;
   z-index: 1;
   text-align: right;
-  background: var(--head);
+  background: var(--head-fill);
   opacity: 1;
 }
 .cb-cursor .cb-recno { background: inherit; }
@@ -189,7 +192,7 @@ html, body {
   position: sticky;
   top: 0;
   text-align: left;
-  background: var(--head);
+  background: var(--head-fill);
   padding: 2px 1ch;
   font-weight: 600;
 }
