@@ -6,7 +6,7 @@ import {
 import { VirtualList } from './virtualList';
 
 const KINDS: [PaneKind, string][] = [
-  ['local', 'Local'], ['ds', 'DS'], ['uss', 'USS'], ['jes', 'JES'],
+  ['local', 'Local'], ['ds', 'DS'], ['uss', 'USS'], ['jes', 'JES'], ['mq', 'MQ'],
 ];
 
 /** One half of the screen: header, path bar, rows, footer. */

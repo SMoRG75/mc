@@ -1,0 +1,663 @@
+/// <reference path="../../node_modules/ibmmq/types/index.d.ts" />
+/**
+ * The way into a queue manager: MQI through IBM's `ibmmq` package, as a client
+ * over a server-connection channel.
+ *
+ * MQI rather than the mqweb REST API because REST cannot do what an MQ pane is
+ * for: it returns only text, refuses binary and dead-letter messages, converts
+ * what it does return, and has no MsgId on a put. MQI is the same API MQ
+ * Explorer and every MQ tool use.
+ *
+ * `ibmmq` needs IBM's MQ C client on the machine, which mc does not ship (see
+ * README, "MQ"), and it looks for it the moment it is loaded — so it is loaded
+ * on the first MQ request, not with the extension, and its absence is a
+ * sentence in the pane rather than an extension that will not start.
+ */
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type * as Mq from 'ibmmq';
+import { CredentialsRefused, UserFacingError } from '../core/errors';
+import { log } from '../core/log';
+import { Serializer } from '../core/serial';
+import type { BrowsedMessage, MessageDescriptor } from './message';
+import { decodeMessage, encodeCommand, isLast, NATIVE_ENCODING, PCF, type PcfMessage } from './pcf';
+import { QUEUE_ATTRS, queueFromPcf, type QueueInfo } from './queues';
+
+type MqModule = typeof Mq;
+
+let loaded: MqModule | undefined;
+
+/** `ibmmq`, loaded the first time it is needed. A failure is not kept: install the client and try again. */
+export function mqi(): MqModule {
+  if (loaded) return loaded;
+  findClientOnWindows();
+  try {
+    // A plain require on purpose: esbuild leaves `ibmmq` external, since it is
+    // a native module, and it must not be loaded before this.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    loaded = require('ibmmq') as MqModule;
+    return loaded;
+  } catch (err) {
+    // ibmmq throws a plain { message } when the client will not load.
+    const text = typeof (err as { message?: unknown })?.message === 'string'
+      ? (err as { message: string }).message
+      : String(err);
+    if (/No native build was found/i.test(text)) {
+      throw new UserFacingError(
+        `The MQ panes do not run on ${process.platform}-${process.arch}.`,
+        'They go through the ibmmq package, which is built for Windows x64, Linux x64, '
+        + 'macOS on Apple silicon and AIX only.',
+      );
+    }
+    throw new UserFacingError(
+      'The IBM MQ client is not installed on this machine.',
+      'The MQ panes need IBM\'s MQ C client — free, as the "Redistributable Client" — in '
+      + (process.platform === 'win32' ? 'C:\\Program Files\\IBM\\MQ' : '/opt/mqm')
+      + '. The README, under "MQ", has the commands that put it there. After that, press F2.\n\n'
+      + text,
+    );
+  }
+}
+
+/**
+ * Puts the MQ client's `bin64` on PATH, on Windows, when it is not there yet.
+ *
+ * `ibmmq` loads `mqm.dll` from `C:\Program Files\IBM\MQ\bin64` by its full
+ * path, but Windows looks for the DLLs that one needs — the rest of the client,
+ * in the same folder — only along PATH, so the load fails with "Win32 error
+ * 126". IBM's installer puts the folder on PATH; the Redistributable Client,
+ * which is only unpacked, does not. Some of the client is loaded later still
+ * (TLS, data conversion), so the folder stays on PATH rather than being taken
+ * off again after the load.
+ */
+function findClientOnWindows(): void {
+  if (process.platform !== 'win32') return;
+  const candidates = [
+    process.env.MQ_INSTALLATION_PATH && path.join(process.env.MQ_INSTALLATION_PATH, 'bin64'),
+    'C:\\Program Files\\IBM\\MQ\\bin64',
+  ].filter((dir): dir is string => Boolean(dir));
+  const onPath = (process.env.PATH ?? '').split(';').map((dir) => path.normalize(dir).toLowerCase());
+  for (const dir of candidates) {
+    if (!fs.existsSync(path.join(dir, 'mqm.dll'))) continue;
+    if (!onPath.includes(path.normalize(dir).toLowerCase())) {
+      process.env.PATH = `${dir};${process.env.PATH ?? ''}`;
+      log.debug(`MQ client found in ${dir}; put on PATH for its DLLs.`);
+    }
+    return;
+  }
+}
+
+/** What an `mqi` Zowe profile says about where the queue manager is and how to log on. */
+export interface MqProfile {
+  name: string;
+  host: string;
+  port: number;
+  /** Empty: whichever queue manager the channel leads to. */
+  queueManager: string;
+  channel: string;
+  user?: string;
+  password?: string;
+  /** TLS: the CipherSpec the channel has, and where the certificates are. */
+  cipherSpec?: string;
+  keyRepository?: string;
+  certificateLabel?: string;
+}
+
+/** An `mqi` profile's properties, checked. */
+export function mqProfile(name: string, args: Record<string, unknown>): MqProfile {
+  const text = (key: string): string | undefined => {
+    const value = args[key];
+    return value === undefined || value === null || String(value).trim() === '' ? undefined : String(value).trim();
+  };
+  const host = text('host');
+  const channel = text('channel');
+  const missing = [!host && 'host', !channel && 'channel'].filter(Boolean);
+  if (missing.length > 0) {
+    throw new UserFacingError(
+      `The Zowe profile '${name}' has no ${missing.join(' or ')}.`,
+      'An mqi profile needs host, port, queueManager and channel, and user and password '
+      + 'unless the channel maps users itself. The README, under "MQ", has an example.',
+    );
+  }
+  const port = Number(text('port') ?? 1414);
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    throw new UserFacingError(`The Zowe profile '${name}' has port '${text('port')}', which is no TCP port.`);
+  }
+  return {
+    name,
+    host: host!,
+    port,
+    queueManager: text('queueManager') ?? '',
+    channel: channel!,
+    user: text('user'),
+    password: text('password'),
+    cipherSpec: text('cipherSpec'),
+    keyRepository: text('keyRepository'),
+    certificateLabel: text('certificateLabel'),
+  };
+}
+
+/** What the queue manager said about itself once connected. */
+export interface QmgrInfo {
+  name: string;
+  platform: number;
+  commandLevel: number;
+  ccsid: number;
+  commandQueue: string;
+}
+
+export const MQPL_ZOS = 1;
+
+/** Reason codes that mean the connection is gone, and a new one may well work. */
+const BROKEN = new Set([2009, 2018, 2161, 2162, 2202]);
+
+const SENTENCES: Record<number, (verb: string, profile: MqProfile) => [string, string?]> = {
+  2035: (verb, p) => verb === 'CONNX'
+    ? [`The queue manager refused ${p.user ? `user ${p.user}` : 'the connection'} on channel ${p.channel}.`,
+      'Either the password is wrong or has expired, or the channel\'s CHLAUTH rules or the user\'s '
+      + 'authority to connect turn it away. mc sends nothing more with the same credentials, since '
+      + 'on z/OS every attempt is a failed logon; put new ones in the profile with '
+      + '`zowe config secure` and press F2. If the password was right, the queue manager\'s '
+      + 'error log (AMQERR01.LOG, or CSQX/ICH messages on z/OS) says which rule it was.']
+    : ['You are not authorised to do that.', 'Browsing needs +browse (z/OS: READ on the queue\'s '
+      + 'profile), listing queues needs +inq and access to the command queue.'],
+  2059: (_v, p) => [`No queue manager${p.queueManager ? ` ${p.queueManager}` : ''} answers at ${p.host}(${p.port}).`,
+    'Its listener is not running, it is down, or a firewall is in the way.'],
+  2538: (_v, p) => [`${p.host}(${p.port}) cannot be reached.`, 'The host name does not resolve, or nothing listens on that port.'],
+  2540: (_v, p) => [`The queue manager has no channel called ${p.channel}.`,
+    'A client connects through a server-connection (SVRCONN) channel; channel names are case-sensitive.'],
+  2537: (_v, p) => [`Channel ${p.channel} is not taking connections.`, 'It is stopped, or has as many instances as it may have.'],
+  2058: (_v, p) => [`The queue manager on channel ${p.channel} is not ${p.queueManager}.`,
+    'Set queueManager in the profile to its name, or leave it out to take whichever one answers.'],
+  2393: () => ['The TLS handshake failed.', 'Check cipherSpec against the channel\'s SSLCIPH, and the certificates in keyRepository.'],
+  2381: () => ['The key repository could not be opened.', 'keyRepository names the .kdb (without the extension) and needs its .sth beside it.'],
+  2085: () => ['There is no such queue.', 'It may have been deleted since the list was made — press F2.'],
+  2016: () => ['Get is inhibited on this queue, which stops browsing too.', 'An administrator has set GET(DISABLED) on it.'],
+  2033: () => ['The message is no longer on the queue.', 'Something got it since the list was made — press F2.'],
+  2009: () => ['The connection to the queue manager was lost.', 'Press F2 to connect again.'],
+};
+
+/** An `MQError` as something the user can act on, with the reason code kept at the bottom. */
+export function describeMqError(err: unknown, profile: MqProfile): Error {
+  const mqErr = err as Partial<Mq.MQError> | undefined;
+  if (!mqErr || typeof mqErr.mqrc !== 'number') return err instanceof Error ? err : new Error(String(err));
+  const verb = mqErr.verb ?? '';
+  const code = `MQRC ${mqErr.mqrc}${mqErr.mqrcstr ? ` ${mqErr.mqrcstr}` : ''} from ${verb || 'MQ'}`;
+  const sentence = SENTENCES[mqErr.mqrc]?.(verb, profile);
+  if (!sentence) return new UserFacingError(`MQ said ${mqErr.mqrcstr ?? mqErr.mqrc} (${verb}).`, code);
+  const [message, detail] = sentence;
+  const full = detail ? `${detail}\n\n${code}` : code;
+  return mqErr.mqrc === 2035 && verb === 'CONNX' ? new CredentialsRefused(message, full) : new UserFacingError(message, full);
+}
+
+function reason(err: unknown): number | undefined {
+  const rc = (err as { mqrc?: unknown } | undefined)?.mqrc;
+  return typeof rc === 'number' ? rc : undefined;
+}
+
+const yieldToHost = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** How long the command server gets to answer a PCF inquiry before the pane gives up. */
+const PCF_TIMEOUT_MS = 30_000;
+
+/**
+ * One client connection to one queue manager, used by one call at a time.
+ *
+ * MQGET is `ibmmq`'s synchronous GetSync, the only single get it offers: its
+ * Get is a consumer callback that keeps running. GetSync blocks the extension
+ * host for one round trip, so every get here is NO_WAIT and is followed by a
+ * turn of the event loop; waiting for a PCF reply polls rather than waits
+ * inside MQ.
+ */
+export class MqConnection {
+  private replyQueue?: Mq.MQObject;
+  private replyName = '';
+
+  private constructor(
+    private readonly mq: MqModule,
+    private readonly hConn: Mq.MQQueueManager,
+    readonly profile: MqProfile,
+    readonly info: QmgrInfo,
+  ) {}
+
+  static async open(profile: MqProfile): Promise<MqConnection> {
+    const mq = mqi();
+    const { MQC } = mq;
+    const cno = new mq.MQCNO();
+    cno.Options = MQC.MQCNO_CLIENT_BINDING;
+    cno.ApplName = 'Mainframe Commander';
+    const cd = new mq.MQCD();
+    cd.ConnectionName = `${profile.host}(${profile.port})`;
+    cd.ChannelName = profile.channel;
+    if (profile.cipherSpec) {
+      cd.SSLCipherSpec = profile.cipherSpec;
+      const sco = new mq.MQSCO();
+      if (profile.keyRepository) sco.KeyRepository = profile.keyRepository;
+      if (profile.certificateLabel) sco.CertificateLabel = profile.certificateLabel;
+      cno.SSLConfig = sco;
+    }
+    cno.ClientConn = cd;
+    if (profile.user) {
+      const csp = new mq.MQCSP();
+      csp.UserId = profile.user;
+      csp.Password = profile.password ?? '';
+      cno.SecurityParms = csp;
+    }
+
+    const hConn = await new Promise<Mq.MQQueueManager>((resolve, reject) => {
+      mq.Connx(profile.queueManager, cno, (err, conn) => (err ? reject(err) : resolve(conn)));
+    });
+    try {
+      const info = await inquireQmgr(mq, hConn);
+      log.info(`MQ profile '${profile.name}': connected to ${info.name} at ${profile.host}(${profile.port}) `
+        + `on ${profile.channel}${profile.user ? ` as ${profile.user}` : ''}`
+        + `${profile.cipherSpec ? `, TLS ${profile.cipherSpec}` : ''}; command level ${info.commandLevel}, `
+        + `platform ${info.platform}.`);
+      return new MqConnection(mq, hConn, profile, info);
+    } catch (err) {
+      await disconnect(mq, hConn);
+      throw err;
+    }
+  }
+
+  get zos(): boolean {
+    return this.info.platform === MQPL_ZOS;
+  }
+
+  async close(): Promise<void> {
+    if (this.replyQueue) await closeObject(this.mq, this.replyQueue).catch(() => undefined);
+    this.replyQueue = undefined;
+    await disconnect(this.mq, this.hConn);
+  }
+
+  /** The reply queue's name, which a listing leaves out: it is mc's, not the user's. */
+  get ownReplyQueue(): string {
+    return this.replyName;
+  }
+
+  /** The queues whose names the queue manager matches against `generic`. */
+  async inquireQueues(generic: string, signal: AbortSignal): Promise<QueueInfo[]> {
+    const replies = await this.command(PCF.MQCMD_INQUIRE_Q, [
+      { parameter: PCF.MQCA_Q_NAME, string: generic },
+      { parameter: PCF.MQIACF_Q_ATTRS, integers: [...QUEUE_ATTRS] },
+    ], signal);
+    const queues: QueueInfo[] = [];
+    for (const reply of replies) {
+      if (reply.compCode !== PCF.MQCC_OK) {
+        // Nothing matched: an answer, not a failure — 2085 off z/OS, NONE_FOUND on it.
+        if (reply.reason === 2085 || reply.reason === 3200) continue;
+        // z/OS sends a message per item plus a summary; only failures say why.
+        if (reply.type === PCF.MQCFT_XR_MSG || reply.type === PCF.MQCFT_XR_SUMMARY || reply.type === PCF.MQCFT_RESPONSE) {
+          throw Object.assign(new Error(`PCF ${reply.reason}`), { mqrc: reply.reason, verb: 'INQUIRE_Q' });
+        }
+        continue;
+      }
+      const queue = queueFromPcf(reply.params);
+      if (queue) queues.push(queue);
+    }
+    return queues;
+  }
+
+  /**
+   * Sends one PCF command to the command server and collects every reply to
+   * it, up to the one marked last.
+   */
+  private async command(
+    command: number, params: Parameters<typeof encodeCommand>[1], signal: AbortSignal,
+  ): Promise<PcfMessage[]> {
+    const { mq } = this;
+    const { MQC } = mq;
+    const reply = await this.ensureReplyQueue();
+
+    const md = new mq.MQMD();
+    md.Format = MQC.MQFMT_ADMIN;
+    md.MsgType = MQC.MQMT_REQUEST;
+    md.ReplyToQ = this.replyName;
+    md.Encoding = NATIVE_ENCODING;
+    md.CodedCharSetId = 1208;
+    // A request the command server never gets to should not sit there for ever.
+    md.Expiry = PCF_TIMEOUT_MS / 100;
+    md.Report = MQC.MQRO_PASS_DISCARD_AND_EXPIRY | MQC.MQRO_DISCARD_MSG;
+    const od = new mq.MQOD();
+    od.ObjectName = this.info.commandQueue;
+    const pmo = new mq.MQPMO();
+    pmo.Options = MQC.MQPMO_NO_SYNCPOINT | MQC.MQPMO_NEW_MSG_ID | MQC.MQPMO_NEW_CORREL_ID | MQC.MQPMO_FAIL_IF_QUIESCING;
+    await new Promise<void>((resolve, reject) => {
+      mq.Put1(this.hConn, od, md, pmo, encodeCommand(command, params), (err) => (err ? reject(err) : resolve()));
+    });
+    const correlId = Buffer.from(md.MsgId);
+
+    const replies: PcfMessage[] = [];
+    const deadline = Date.now() + PCF_TIMEOUT_MS;
+    let pause = 10;
+    let buffer = Buffer.alloc(64 * 1024);
+    for (;;) {
+      signal.throwIfAborted();
+      const got = new mq.MQMD();
+      got.CorrelId = correlId;
+      got.Encoding = NATIVE_ENCODING;
+      got.CodedCharSetId = 1208;
+      const gmo = new mq.MQGMO();
+      gmo.Options = MQC.MQGMO_NO_WAIT | MQC.MQGMO_CONVERT | MQC.MQGMO_NO_SYNCPOINT | MQC.MQGMO_FAIL_IF_QUIESCING;
+      gmo.MatchOptions = MQC.MQMO_MATCH_CORREL_ID;
+      const { rc, length } = getSync(mq, reply, got, gmo, buffer);
+      if (rc === 2033) {
+        if (Date.now() > deadline) {
+          throw new UserFacingError(
+            `${this.info.name}'s command server did not answer within ${PCF_TIMEOUT_MS / 1000} seconds.`,
+            this.zos
+              ? 'On z/OS it runs in the queue manager\'s address space; DISPLAY CMDSERV shows whether it is up.'
+              : 'It may not be running: `dspmqcsv` shows it, `strmqcsv` starts it.',
+          );
+        }
+        await sleep(pause);
+        pause = Math.min(pause * 2, 200);
+        continue;
+      }
+      if (rc === 2080) {
+        buffer = Buffer.alloc(length);
+        continue;
+      }
+      if (rc !== 0 && rc !== 2110) throw Object.assign(new Error(`MQGET ${rc}`), { mqrc: rc, verb: 'GET' });
+      // 2110 FORMAT_ERROR: it could not be converted, and is read as it came.
+      const message = decodeMessage(buffer.subarray(0, length), got.Encoding, got.CodedCharSetId);
+      replies.push(message);
+      if (isLast(message)) return replies;
+      pause = 10;
+      await yieldToHost();
+    }
+  }
+
+  private async ensureReplyQueue(): Promise<Mq.MQObject> {
+    if (this.replyQueue) return this.replyQueue;
+    const { mq } = this;
+    const od = new mq.MQOD();
+    od.ObjectName = this.zos ? 'SYSTEM.COMMAND.REPLY.MODEL' : 'SYSTEM.DEFAULT.MODEL.QUEUE';
+    // The names MQ itself defaults to on each side, which is what a security
+    // setup that lets tools make reply queues at all is most likely to allow.
+    od.DynamicQName = this.zos ? 'CSQ.*' : 'AMQ.*';
+    const queue = await openObject(mq, this.hConn, od, mq.MQC.MQOO_INPUT_EXCLUSIVE | mq.MQC.MQOO_FAIL_IF_QUIESCING);
+    this.replyQueue = queue;
+    this.replyName = (od.ObjectName ?? '').trim();
+    return queue;
+  }
+
+  /**
+   * The messages on `queue`, in the order a browse meets them, at most
+   * `limit` of them, with the first `headBytes` of each.
+   */
+  async browse(
+    queue: string, limit: number, headBytes: number, signal: AbortSignal,
+  ): Promise<{ messages: BrowsedMessage[]; more: boolean }> {
+    const { mq } = this;
+    const { MQC } = mq;
+    const od = new mq.MQOD();
+    od.ObjectName = queue;
+    const handle = await openObject(mq, this.hConn, od, MQC.MQOO_BROWSE | MQC.MQOO_FAIL_IF_QUIESCING);
+    try {
+      const messages: BrowsedMessage[] = [];
+      const buffer = Buffer.alloc(headBytes);
+      for (;;) {
+        signal.throwIfAborted();
+        const md = new mq.MQMD();
+        const gmo = new mq.MQGMO();
+        gmo.Options = (messages.length === 0 ? MQC.MQGMO_BROWSE_FIRST : MQC.MQGMO_BROWSE_NEXT)
+          | MQC.MQGMO_NO_WAIT | MQC.MQGMO_ACCEPT_TRUNCATED_MSG | MQC.MQGMO_FAIL_IF_QUIESCING;
+        const { rc, length } = getSync(mq, handle, md, gmo, buffer);
+        if (rc === 2033) return { messages, more: false };
+        if (rc !== 0 && rc !== 2079) throw Object.assign(new Error(`MQGET ${rc}`), { mqrc: rc, verb: 'GET' });
+        // One past the limit is read only to know whether there is more.
+        if (messages.length >= limit) return { messages, more: true };
+        messages.push({
+          position: messages.length + 1,
+          md: descriptor(md),
+          length,
+          head: Buffer.from(buffer.subarray(0, Math.min(length, buffer.length))),
+        });
+        await yieldToHost();
+      }
+    } finally {
+      await closeObject(mq, handle).catch(() => undefined);
+    }
+  }
+
+  /** One message, whole, found by its MsgId and CorrelId — browsed, so it stays on the queue. */
+  async read(
+    queue: string, msgId: Buffer, correlId: Buffer, expected: number, signal: AbortSignal,
+  ): Promise<{ md: MessageDescriptor; body: Buffer }> {
+    const { mq } = this;
+    const { MQC } = mq;
+    const od = new mq.MQOD();
+    od.ObjectName = queue;
+    const handle = await openObject(mq, this.hConn, od, MQC.MQOO_BROWSE | MQC.MQOO_FAIL_IF_QUIESCING);
+    try {
+      let buffer = Buffer.alloc(Math.max(expected, 1024));
+      for (;;) {
+        signal.throwIfAborted();
+        const md = new mq.MQMD();
+        md.MsgId = msgId;
+        md.CorrelId = correlId;
+        const gmo = new mq.MQGMO();
+        gmo.Options = MQC.MQGMO_BROWSE_FIRST | MQC.MQGMO_NO_WAIT | MQC.MQGMO_FAIL_IF_QUIESCING;
+        gmo.MatchOptions = MQC.MQMO_MATCH_MSG_ID | MQC.MQMO_MATCH_CORREL_ID;
+        const { rc, length } = getSync(mq, handle, md, gmo, buffer);
+        // It grew? Then it is another message with the same ids; read that one whole.
+        if (rc === 2080) {
+          buffer = Buffer.alloc(length);
+          continue;
+        }
+        if (rc !== 0) throw Object.assign(new Error(`MQGET ${rc}`), { mqrc: rc, verb: 'GET' });
+        return { md: descriptor(md), body: Buffer.from(buffer.subarray(0, length)) };
+      }
+    } finally {
+      await closeObject(mq, handle).catch(() => undefined);
+    }
+  }
+}
+
+/** MQGET with no wait, its reason code returned rather than thrown: 2033 and 2079 are answers here. */
+function getSync(
+  mq: MqModule, handle: Mq.MQObject, md: Mq.MQMD, gmo: Mq.MQGMO, buffer: Buffer,
+): { rc: number; length: number } {
+  let rc = 0;
+  let length = 0;
+  mq.GetSync(handle, md, gmo, buffer, (err, datalen) => {
+    rc = err ? err.mqrc : 0;
+    length = datalen ?? 0;
+  });
+  return { rc, length };
+}
+
+function descriptor(md: Mq.MQMD): MessageDescriptor {
+  return {
+    msgId: Buffer.from(md.MsgId),
+    correlId: Buffer.from(md.CorrelId),
+    format: String(md.Format ?? ''),
+    encoding: Number(md.Encoding),
+    ccsid: Number(md.CodedCharSetId),
+    persistence: Number(md.Persistence),
+    priority: Number(md.Priority),
+    putDate: md.PutDate ?? '',
+    putTime: md.PutTime ?? '',
+    userId: md.UserIdentifier ?? '',
+    putApplName: md.PutApplName ?? '',
+    putApplType: Number(md.PutApplType),
+    replyToQ: md.ReplyToQ ?? '',
+    replyToQMgr: md.ReplyToQMgr ?? '',
+    msgType: Number(md.MsgType),
+    expiry: Number(md.Expiry),
+    backoutCount: md.BackoutCount ?? 0,
+    feedback: Number(md.Feedback),
+  };
+}
+
+function openObject(mq: MqModule, hConn: Mq.MQQueueManager, od: Mq.MQOD, options: number): Promise<Mq.MQObject> {
+  return new Promise((resolve, reject) => {
+    mq.Open(hConn, od, options, (err, handle) => (err ? reject(err) : resolve(handle)));
+  });
+}
+
+function closeObject(mq: MqModule, handle: Mq.MQObject): Promise<void> {
+  return new Promise((resolve, reject) => {
+    mq.Close(handle, 0, (err) => (err ? reject(err) : resolve()));
+  });
+}
+
+function disconnect(mq: MqModule, hConn: Mq.MQQueueManager): Promise<void> {
+  return new Promise((resolve) => {
+    mq.Disc(hConn, (err) => {
+      if (err) log.debug(`MQDISC: ${err.message}`);
+      resolve();
+    });
+  });
+}
+
+/** The queue manager's name, platform, command level and command queue. */
+async function inquireQmgr(mq: MqModule, hConn: Mq.MQQueueManager): Promise<QmgrInfo> {
+  const { MQC } = mq;
+  const od = new mq.MQOD();
+  od.ObjectType = MQC.MQOT_Q_MGR;
+  const handle = await openObject(mq, hConn, od, MQC.MQOO_INQUIRE | MQC.MQOO_FAIL_IF_QUIESCING);
+  try {
+    const selectors = [
+      new mq.MQAttr(MQC.MQCA_Q_MGR_NAME),
+      new mq.MQAttr(MQC.MQIA_PLATFORM),
+      new mq.MQAttr(MQC.MQIA_COMMAND_LEVEL),
+      new mq.MQAttr(MQC.MQIA_CODED_CHAR_SET_ID),
+      new mq.MQAttr(MQC.MQCA_COMMAND_INPUT_Q_NAME),
+    ];
+    const answered = await new Promise<Mq.MQAttr[]>((resolve, reject) => {
+      mq.Inq(handle, selectors, (err, attrs) => (err ? reject(err) : resolve(attrs)));
+    });
+    const value = (i: number): string | number => answered[i]?.value ?? '';
+    return {
+      name: String(value(0)).trim(),
+      platform: Number(value(1)),
+      commandLevel: Number(value(2)),
+      ccsid: Number(value(3)),
+      commandQueue: String(value(4)).trim() || 'SYSTEM.ADMIN.COMMAND.QUEUE',
+    };
+  } finally {
+    await closeObject(mq, handle).catch(() => undefined);
+  }
+}
+
+/**
+ * The open connections, one per profile, and the rules for them: one call at
+ * a time on each, a lost connection made again once, and credentials a queue
+ * manager has refused never sent again.
+ */
+export class MqConnections {
+  private readonly connections = new Map<string, { key: string; connection: Promise<MqConnection> }>();
+  private readonly calls = new Serializer();
+  private readonly refused = new Set<string>();
+
+  /**
+   * `reread` drops the profiles read so far, so that new credentials are seen
+   * by the next request after a refusal.
+   */
+  constructor(
+    private readonly profileOf: (name: string) => Promise<MqProfile>,
+    private readonly reread: () => void,
+  ) {}
+
+  /**
+   * Runs `call` on the connection for `profileName`. A connection found lost
+   * is made again and `call` run once more — everything here only reads, so
+   * running it twice does no harm.
+   */
+  async run<T>(profileName: string, call: (connection: MqConnection) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const profile = await this.profileOf(profileName);
+    return this.calls.run(profileName, async () => {
+      try {
+        return await call(await this.connection(profileName, profile));
+      } catch (err) {
+        const rc = reason(err);
+        if (rc === undefined || !BROKEN.has(rc) || !this.connections.has(profileName)) {
+          throw describeMqError(err, profile);
+        }
+        log.info(`MQ profile '${profileName}': the connection was lost (MQRC ${rc}); connecting again.`);
+        await this.drop(profileName);
+        try {
+          return await call(await this.connection(profileName, profile));
+        } catch (again) {
+          throw describeMqError(again, profile);
+        }
+      }
+    }, signal);
+  }
+
+  /** The queue manager a profile leads to, as the last connection to it found it. */
+  async info(profileName: string): Promise<QmgrInfo> {
+    return this.run(profileName, async (connection) => connection.info);
+  }
+
+  private async connection(profileName: string, profile: MqProfile): Promise<MqConnection> {
+    const key = fingerprint(profile);
+    const cached = this.connections.get(profileName);
+    if (cached?.key === key) return cached.connection;
+    if (cached) await this.drop(profileName);
+
+    if (this.refused.has(key)) {
+      throw new CredentialsRefused(
+        `The queue manager has already refused ${profile.user ? `user ${profile.user}` : 'these credentials'} `
+        + `(profile '${profile.name}').`,
+        'mc sends nothing more with them, since on z/OS every attempt is a failed logon. Put new ones '
+        + 'in the profile with `zowe config secure` and press F2.',
+      );
+    }
+    const connection = MqConnection.open(profile);
+    this.connections.set(profileName, { key, connection });
+    connection.catch((err: unknown) => {
+      if (this.connections.get(profileName)?.connection === connection) this.connections.delete(profileName);
+      if (reason(err) === 2035) {
+        this.refused.add(key);
+        this.reread();
+        log.warn(`MQ profile '${profile.name}': the queue manager refused the connection (MQRC 2035); `
+          + 'nothing more is sent with these credentials until the profile has others.');
+      }
+    });
+    return connection;
+  }
+
+  private async drop(profileName: string): Promise<void> {
+    const cached = this.connections.get(profileName);
+    this.connections.delete(profileName);
+    if (!cached) return;
+    try {
+      await (await cached.connection).close();
+    } catch {
+      // It never opened, or is already gone: nothing to close.
+    }
+  }
+
+  /** Disconnects everything; the next request connects with the profiles as they are then. */
+  async closeAll(): Promise<void> {
+    await Promise.all([...this.connections.keys()].map((name) => this.drop(name)));
+  }
+}
+
+/** Who connects where with what, hashed, so a password is kept nowhere it was not already. */
+function fingerprint(profile: MqProfile): string {
+  return createHash('sha256').update(JSON.stringify(profile)).digest('hex');
+}
+
+/**
+ * The connections the MQ panes use, on the `mqi` profiles in the Zowe team
+ * configuration. A refusal reads the profiles again, so that new credentials
+ * put there with `zowe config secure` are seen at the next F2.
+ */
+export function profileConnections(sessions: {
+  profileArgs(kind: 'mq', name: string): Promise<{ name: string; args: Record<string, unknown> }>;
+  invalidate(): void;
+}): MqConnections {
+  return new MqConnections(
+    async (name) => {
+      const { name: profile, args } = await sessions.profileArgs('mq', name);
+      return mqProfile(profile, args);
+    },
+    () => sessions.invalidate(),
+  );
+}

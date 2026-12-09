@@ -174,7 +174,7 @@ export function asFavourites(value: unknown): FavouriteDto[] {
   return favourites;
 }
 
-const KINDS: PaneKind[] = ['local', 'ds', 'uss', 'jes'];
+const KINDS: PaneKind[] = ['local', 'ds', 'uss', 'jes', 'mq'];
 
 function asLocation(value: unknown): PaneLocation | undefined {
   const raw = value as Partial<PaneLocation> | undefined;

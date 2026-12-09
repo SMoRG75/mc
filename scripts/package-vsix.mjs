@@ -55,6 +55,17 @@ if (binaries.length === 0) {
   );
 }
 
+/*
+ * ibmmq is native too, with its binaries in the one package the same way. A
+ * platform without one gets a pane that says the MQ panes do not run there,
+ * which is right for an Intel Mac and wrong for Windows or Linux x64.
+ */
+for (const platform of ['win32-x64', 'linux-x64', 'darwin-arm64']) {
+  if (!exists('node_modules/ibmmq/prebuilds', platform, 'ibmmq.node')) {
+    problems.push(`No ibmmq binary for ${platform} in node_modules/ibmmq/prebuilds — the MQ panes would not load there.`);
+  }
+}
+
 /* Things the Marketplace shows but will not refuse a package over. */
 if (!['LICENSE', 'LICENSE.md', 'LICENSE.txt'].some((name) => exists(name))) {
   notes.push(`No LICENSE file, so the Marketplace has nothing to show under '${manifest.license}'.`);

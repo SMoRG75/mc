@@ -58,6 +58,15 @@ MC_HOST_PDS=USER.SCRATCH MC_HOST_USS_DIR=/u/user/scratch npm run test:host
 In Git Bash, prefix it with `MSYS_NO_PATHCONV=1`, or the USS path arrives as a
 Windows one.
 
+The MQ tests run against a queue manager instead: `MC_HOST_MQ_PROFILE` names
+an `mqi` profile, `MC_HOST_MQ_QUEUE` a local queue they may put three messages
+on, which they take off again by their CorrelId. Set alone, they are the only
+tests that run — against the WSL queue manager below, for instance:
+
+```bash
+MC_HOST_MQ_PROFILE=qm1 MC_HOST_MQ_QUEUE=DEV.QUEUE.1 npm run test:host
+```
+
 `MC_HOST_PROFILE` may name an `rse` profile too, and the same tests then run
 through RSE API. Outside VS Code the plug-in fails to load, because it asks for
 the `vscode` module the moment it is required; give it a stand-in, a
@@ -78,12 +87,51 @@ perfectly and then reads every secure value in `zowe.config.json` as empty.
 
 ### MQ
 
-An MQ world is being built. It talks MQI through the
-[`ibmmq`](https://www.npmjs.com/package/ibmmq) package, which needs the IBM MQ C
-client on the machine VS Code runs on. mc does not ship the client: it is
+An MQ world is being built: `Alt+5`, or the MQ tab in a pane. So far it
+browses. A pane is on one queue manager and lists its queues — local, alias,
+remote, model, with their depth; `SYSTEM.*` hidden until `Ctrl+F` shows them —
+and `Enter` on a local or alias queue lists the messages on it, browsed, so
+looking takes nothing off the queue. `F3` on a message shows its MQMD and its
+body, as text when the MQMD says `MQSTR` in a CCSID mc can read and in hex
+otherwise; `Shift+F3` shows the body decoded as EBCDIC; `F5` copies bodies out
+byte for byte. `F3` on a queue shows its attributes.
+
+A queue manager is a Zowe profile of type `mqi` in the same `zowe.config.json`,
+user and password in the credential store as for any other profile:
+
+```json
+"mqt1": {
+  "type": "mqi",
+  "properties": {
+    "host": "mvs1.example.com",
+    "port": 1414,
+    "queueManager": "MQT1",
+    "channel": "MC.SVRCONN"
+  },
+  "secure": ["user", "password"]
+}
+```
+
+`queueManager` can be left out to take whichever queue manager the channel
+leads to. No Zowe plug-in describes the `mqi` type, so VS Code's schema check
+may underline it in `zowe.config.json`; mc reads it all the same, and takes
+`host`, `user` and `password` from the base profile when the `mqi` profile
+has none of its own. For a TLS channel, `cipherSpec` is the channel's `SSLCIPH`,
+`keyRepository` the key database without its `.kdb`, and `certificateLabel`
+the certificate to present, if not the default. Listing queues sends PCF to
+the command server and needs `+inq` and the command queue; browsing needs
+`+browse` (READ on z/OS). A queue manager that answers `MQRC_NOT_AUTHORIZED`
+to the connection gets nothing more with the same credentials, as a z/OSMF
+401 does, since on z/OS each attempt is a failed logon.
+
+It talks MQI through the [`ibmmq`](https://www.npmjs.com/package/ibmmq)
+package, which needs the IBM MQ C client on the machine VS Code runs on. mc does not ship the client: it is
 IBM's code under IBM's licence, and 45 MB zipped even trimmed. IBM gives it away as the
 *Redistributable Client*, and `ibmmq` looks for it in
 `C:\Program Files\IBM\MQ\bin64` on Windows and `/opt/mqm/lib64` on Linux.
+Unpacked there on Windows, the folder is not on PATH, which the client's DLLs
+need to find one another; mc puts it there itself (or
+`%MQ_INSTALLATION_PATH%\bin64`, when that is set).
 
 On Windows, in a PowerShell run as administrator:
 

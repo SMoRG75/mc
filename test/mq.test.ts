@@ -1,0 +1,253 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { describeMqError, mqProfile, type MqProfile } from '../src/mq/client';
+import { decodeCcsid } from '../src/mq/codepages';
+import { hexDump, preview, putTimestamp, renderMessage, type BrowsedMessage, type MessageDescriptor } from '../src/mq/message';
+import { decodeMessage, encodeCommand, PCF } from '../src/mq/pcf';
+import { inquiryName, matches, queueFromPcf, renderQueue } from '../src/mq/queues';
+import { MqProvider, parseLocation, toPath } from '../src/providers/mqProvider';
+import { CredentialsRefused, UserFacingError } from '../src/core/errors';
+import type { MqConnections } from '../src/mq/client';
+
+/* ------------------------------------------------------------------ */
+/* PCF                                                                 */
+/* ------------------------------------------------------------------ */
+
+test('the PCF constants are the ones the MQ headers have', () => {
+  // The constants only, never ibmmq itself: that needs the MQ client to load.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const defs = require('ibmmq/lib/mqidefs.js') as Record<string, unknown>;
+  for (const [name, value] of Object.entries(PCF)) {
+    assert.equal(defs[name], value, name);
+  }
+});
+
+/** A PCF reply as a queue manager would send it, in either byte order. */
+function reply(
+  options: { big?: boolean; type?: number; control?: number; compCode?: number; reason?: number; ccsid?: number },
+  params: ({ int: [number, number] } | { str: [number, Buffer] })[],
+): Buffer {
+  const big = options.big ?? false;
+  const int = (value: number): Buffer => {
+    const b = Buffer.alloc(4);
+    if (big) b.writeInt32BE(value); else b.writeInt32LE(value);
+    return b;
+  };
+  const parts = [
+    int(options.type ?? PCF.MQCFT_RESPONSE), int(36), int(3), int(PCF.MQCMD_INQUIRE_Q), int(1),
+    int(options.control ?? PCF.MQCFC_LAST), int(options.compCode ?? 0), int(options.reason ?? 0), int(params.length),
+  ];
+  for (const p of params) {
+    if ('int' in p) {
+      parts.push(int(PCF.MQCFT_INTEGER), int(16), int(p.int[0]), int(p.int[1]));
+    } else {
+      const padded = Math.ceil(p.str[1].length / 4) * 4;
+      const body = Buffer.alloc(padded, big ? 0x40 : 0x20);
+      p.str[1].copy(body);
+      parts.push(int(PCF.MQCFT_STRING), int(20 + padded), int(p.str[0]), int(options.ccsid ?? 0), int(p.str[1].length), body);
+    }
+  }
+  return Buffer.concat(parts);
+}
+
+test('an inquiry goes out as a version 3 command with its parameters', () => {
+  const data = encodeCommand(PCF.MQCMD_INQUIRE_Q, [
+    { parameter: PCF.MQCA_Q_NAME, string: 'APP.*' },
+    { parameter: PCF.MQIACF_Q_ATTRS, integers: [PCF.MQCA_Q_NAME, PCF.MQIA_CURRENT_Q_DEPTH] },
+  ]);
+  const decoded = decodeMessage(data, 546, 1208);
+  assert.equal(decoded.type, PCF.MQCFT_COMMAND);
+  assert.equal(decoded.command, PCF.MQCMD_INQUIRE_Q);
+  assert.equal(data.readInt32LE(8), PCF.MQCFH_VERSION_3);
+  assert.equal(decoded.params.get(PCF.MQCA_Q_NAME), 'APP.*');
+  assert.deepEqual(decoded.params.get(PCF.MQIACF_Q_ATTRS), [PCF.MQCA_Q_NAME, PCF.MQIA_CURRENT_Q_DEPTH]);
+  // Every structure keeps to a multiple of four bytes.
+  assert.equal(data.length % 4, 0);
+});
+
+test('a reply from z/OS that was not converted still reads: big-endian, EBCDIC', () => {
+  const ebcdic = Buffer.from([0xc1, 0xd7, 0xd7, 0x4b, 0xd9, 0xc5, 0xd8]); // APP.REQ in IBM-037
+  const data = reply({ big: true, type: PCF.MQCFT_XR_ITEM, control: PCF.MQCFC_NOT_LAST, ccsid: 37 }, [
+    { str: [PCF.MQCA_Q_NAME, ebcdic] },
+    { int: [PCF.MQIA_CURRENT_Q_DEPTH, 42] },
+  ]);
+  const decoded = decodeMessage(data, 273, 37);
+  assert.equal(decoded.type, PCF.MQCFT_XR_ITEM);
+  assert.equal(decoded.control, PCF.MQCFC_NOT_LAST);
+  assert.equal(decoded.params.get(PCF.MQCA_Q_NAME), 'APP.REQ');
+  assert.equal(decoded.params.get(PCF.MQIA_CURRENT_Q_DEPTH), 42);
+});
+
+test('a parameter of a type not known is skipped by its length', () => {
+  const data = reply({}, [{ int: [PCF.MQIA_Q_TYPE, PCF.MQQT_LOCAL] }]);
+  // Turn the one parameter into an unknown type 99 and add a known one after it.
+  data.writeInt32LE(99, 36);
+  const extra = reply({}, [{ int: [PCF.MQIA_MAX_Q_DEPTH, 5000] }]).subarray(36);
+  const both = Buffer.concat([data, extra]);
+  both.writeInt32LE(2, 32);
+  const decoded = decodeMessage(both, 546, 1208);
+  assert.equal(decoded.params.has(PCF.MQIA_Q_TYPE), false);
+  assert.equal(decoded.params.get(PCF.MQIA_MAX_Q_DEPTH), 5000);
+});
+
+test('a parameter that runs past the end of the message is an error, not garbage', () => {
+  const data = reply({}, [{ int: [PCF.MQIA_Q_TYPE, 1] }]);
+  data.writeInt32LE(400, 40);
+  assert.throws(() => decodeMessage(data, 546, 1208), /does not fit/);
+});
+
+/* ------------------------------------------------------------------ */
+/* Queues                                                              */
+/* ------------------------------------------------------------------ */
+
+test('the queue manager is asked for the prefix, and the pane matches the rest', () => {
+  assert.equal(inquiryName(''), '*');
+  assert.equal(inquiryName('app.*'), 'APP.*');
+  assert.equal(inquiryName('APP.*.REPLY'), 'APP.*');
+  assert.equal(inquiryName('*.REPLY'), '*');
+  assert.equal(inquiryName('DEV.QUEUE.1'), 'DEV.QUEUE.1');
+  assert.ok(matches('APP.ORDERS.REPLY', 'APP.*.REPLY'));
+  assert.ok(!matches('APP.ORDERS.REQUEST', 'APP.*.REPLY'));
+  assert.ok(matches('DEV.QUEUE.1', 'dev.queue.1'));
+  // A dot is a dot, not any character.
+  assert.ok(!matches('DEVXQUEUE', 'DEV.QUEUE'));
+});
+
+test('a queue is read out of its PCF reply', () => {
+  const params = decodeMessage(reply({}, [
+    { str: [PCF.MQCA_Q_NAME, Buffer.from('DEV.QUEUE.1')] },
+    { int: [PCF.MQIA_Q_TYPE, PCF.MQQT_LOCAL] },
+    { int: [PCF.MQIA_CURRENT_Q_DEPTH, 3] },
+    { int: [PCF.MQIA_MAX_Q_DEPTH, 5000] },
+    { int: [PCF.MQIA_INHIBIT_GET, 1] },
+    { str: [PCF.MQCA_Q_DESC, Buffer.from('')] },
+  ]), 546, 1208).params;
+  const queue = queueFromPcf(params)!;
+  assert.equal(queue.name, 'DEV.QUEUE.1');
+  assert.equal(queue.depth, 3);
+  assert.equal(queue.getInhibited, true);
+  assert.equal(queue.putInhibited, false);
+  assert.match(renderQueue('QM1', queue), /^Depth\s+3 of at most 5000$/m);
+  assert.match(renderQueue('QM1', queue), /^Get\s+Inhibited$/m);
+});
+
+/* ------------------------------------------------------------------ */
+/* Messages                                                            */
+/* ------------------------------------------------------------------ */
+
+function md(patch: Partial<MessageDescriptor> = {}): MessageDescriptor {
+  return {
+    msgId: Buffer.from('414d5120514d31202020202020202020a1b2c3d4e5f60718', 'hex'),
+    correlId: Buffer.alloc(24),
+    format: 'MQSTR   ',
+    encoding: 546,
+    ccsid: 1208,
+    persistence: 1,
+    priority: 4,
+    putDate: '20261206',
+    putTime: '13451234',
+    userId: 'mcapp       ',
+    putApplName: 'amqsput                     ',
+    putApplType: 6,
+    replyToQ: '',
+    replyToQMgr: '',
+    msgType: 8,
+    expiry: -1,
+    backoutCount: 0,
+    feedback: 0,
+    ...patch,
+  };
+}
+
+function browsed(body: Buffer, patch: Partial<MessageDescriptor> = {}): BrowsedMessage {
+  return { position: 1, md: md(patch), length: body.length, head: body };
+}
+
+test('the put time reads as a date and a time', () => {
+  assert.equal(putTimestamp(md()), '2026-12-06 13:45:12.34');
+  assert.equal(putTimestamp(md({ putDate: '        ' })), '');
+});
+
+test('a text message shows as text, in the list and in F3', () => {
+  const body = Buffer.from('Hello from QM1\nsecond line', 'utf8');
+  const message = browsed(body);
+  assert.equal(preview(message), 'Hello from QM1.second line');
+  const page = renderMessage({ qmgr: 'QM1', queue: 'DEV.QUEUE.1' }, message, body);
+  assert.match(page, /^Queue\s+DEV\.QUEUE\.1 at QM1$/m);
+  assert.match(page, /^Format\s+MQSTR$/m);
+  assert.match(page, /^Put by\s+mcapp 'amqsput' \(UNIX\)$/m);
+  assert.ok(page.endsWith('Hello from QM1\nsecond line'));
+});
+
+test('an EBCDIC text message from z/OS is decoded in its own CCSID', () => {
+  const body = Buffer.from([0xc8, 0x85, 0x93, 0x93, 0x96]); // Hello in IBM-037
+  assert.equal(preview(browsed(body, { ccsid: 37, encoding: 273 })), 'Hello');
+  assert.equal(decodeCcsid(body, 500), 'Hello');
+});
+
+test('a message from a Windows application, in CCSID 850, reads as text', () => {
+  const body = Buffer.from([0x91, 0x9b, 0x86, 0x20, 0x41]); // æøå A in IBM-850
+  assert.equal(preview(browsed(body, { ccsid: 850 })), 'æøå A');
+  assert.equal(decodeCcsid(Buffer.from([0x81, 0x94]), 437), 'üö');
+});
+
+test('a binary message shows in hex, with the characters beside it', () => {
+  const body = Buffer.from([0x00, 0x01, 0x02, 0xff, ...Buffer.from('ABCDEFGHIJKL')]);
+  const message = browsed(body, { format: '        ' });
+  assert.match(preview(message), /^x'000102FF41/);
+  const page = renderMessage({ qmgr: 'QM1', queue: 'Q' }, message, body);
+  assert.match(page, /Body, in hex/);
+  assert.match(page, /^00000000  000102FF 41424344 45464748 494A4B4C  \.\.\.ÿABCDEFGHIJKL$/m);
+});
+
+test('a hex dump of an EBCDIC message shows EBCDIC characters', () => {
+  const [line] = hexDump(Buffer.from([0xc1, 0xc2, 0xc3]), 500);
+  assert.equal(line, '00000000  C1C2C3                               ABC');
+});
+
+/* ------------------------------------------------------------------ */
+/* Profiles and errors                                                 */
+/* ------------------------------------------------------------------ */
+
+test('an mqi profile needs a host and a channel, and port defaults to 1414', () => {
+  const profile = mqProfile('qm1', { host: 'localhost', channel: 'DEV.APP.SVRCONN', queueManager: 'QM1', user: 'mcapp', password: 'x' });
+  assert.equal(profile.port, 1414);
+  assert.equal(profile.queueManager, 'QM1');
+  assert.throws(() => mqProfile('qm1', { host: 'localhost' }), /has no channel/);
+  assert.throws(() => mqProfile('qm1', { host: 'h', channel: 'C', port: 'abc' }), /no TCP port/);
+});
+
+test('a refused connection is a refusal of the credentials; other reason codes get a sentence', () => {
+  const profile: MqProfile = { name: 'qm1', host: 'mvs1', port: 1414, queueManager: 'MQT1', channel: 'APP.SVRCONN', user: 'SANJ' };
+  const refused = describeMqError({ mqrc: 2035, mqrcstr: 'MQRC_NOT_AUTHORIZED', verb: 'CONNX' }, profile);
+  assert.ok(refused instanceof CredentialsRefused);
+  assert.match(refused.message, /refused user SANJ on channel APP\.SVRCONN/);
+  const down = describeMqError({ mqrc: 2059, mqrcstr: 'MQRC_Q_MGR_NOT_AVAILABLE', verb: 'CONNX' }, profile);
+  assert.ok(down instanceof UserFacingError);
+  assert.match(down.message, /No queue manager MQT1 answers at mvs1\(1414\)/);
+  assert.match((down as UserFacingError).detail ?? '', /MQRC 2059 MQRC_Q_MGR_NOT_AVAILABLE from CONNX/);
+  const odd = describeMqError({ mqrc: 2195, mqrcstr: 'MQRC_UNEXPECTED_ERROR', verb: 'GET' }, profile);
+  assert.match(odd.message, /MQRC_UNEXPECTED_ERROR/);
+});
+
+/* ------------------------------------------------------------------ */
+/* The pane                                                            */
+/* ------------------------------------------------------------------ */
+
+test('an MQ pane path carries the queue filter and the queue', () => {
+  const at = (path: string) => ({ kind: 'mq' as const, profile: 'qm1', path });
+  assert.deepEqual(parseLocation(at('')), { queues: '', system: false });
+  assert.deepEqual(parseLocation(at('queues=APP.*;system=show;queue=APP.REQ')), { queues: 'APP.*', system: true, queue: 'APP.REQ' });
+  // A bare name is a queue, slashes and all.
+  assert.deepEqual(parseLocation(at('APP/ORDERS')), { queues: '', system: false, queue: 'APP/ORDERS' });
+  assert.equal(toPath({ queues: '*', system: false }), '');
+  assert.equal(toPath({ queues: 'APP.*', system: true, queue: 'APP.REQ' }), 'queues=APP.*;system=show;queue=APP.REQ');
+
+  const provider = new MqProvider({} as MqConnections, { pageSize: () => 100 });
+  const inQueue = at('queues=APP.*;queue=APP.REQ');
+  assert.equal(provider.parent(inQueue)?.path, 'queues=APP.*');
+  assert.equal(provider.parent(at('queues=APP.*')), undefined);
+  assert.equal(provider.resolve(at('queues=APP.*'), 'APP.REPLY').location.path, 'queues=APP.*;queue=APP.REPLY');
+  assert.deepEqual(provider.resolve(inQueue, '..'), { location: at('queues=APP.*'), cursor: 'APP.REQ' });
+  assert.equal(provider.applyFilter(inQueue, { queues: 'DEV.*', system: 'hide' }).path, 'queues=DEV.*');
+});

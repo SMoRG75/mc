@@ -17,21 +17,33 @@
 //   MC_HOST_PROFILE  The zosmf profile to use; the default profile if unset.
 //   MC_HOST_DEBUG    Set to anything to see every z/OSMF request.
 //
-// At least one of MC_HOST_PDS and MC_HOST_USS_DIR is needed; the tests for the
-// other are skipped. JES is only ever read.
+//   MC_HOST_MQ_PROFILE  An mqi profile, for the MQ tests: a queue manager.
+//   MC_HOST_MQ_QUEUE    A local queue on it the MQ tests may put messages on.
+//                       They take off again only the ones they put, by their
+//                       CorrelId; DEV.QUEUE.1 on the WSL test queue manager.
+//
+// At least one of MC_HOST_PDS and MC_HOST_USS_DIR is needed for the z/OS
+// tests; the tests for the other are skipped. JES is only ever read. The MQ
+// tests run when MC_HOST_MQ_PROFILE is set, and are the only ones that run
+// when neither of the other two is.
 import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import * as esbuild from 'esbuild';
 
-if (!process.env.MC_HOST_PDS && !process.env.MC_HOST_USS_DIR) {
+const zos = Boolean(process.env.MC_HOST_PDS || process.env.MC_HOST_USS_DIR);
+const mq = Boolean(process.env.MC_HOST_MQ_PROFILE && process.env.MC_HOST_MQ_QUEUE);
+if (!zos && !mq) {
   console.error('Set MC_HOST_PDS to a PDS the tests may write MCT* members into, '
-    + 'MC_HOST_USS_DIR to a USS directory they may write mct* files into, or both.');
+    + 'MC_HOST_USS_DIR to a USS directory they may write mct* files into, or both; '
+    + 'or MC_HOST_MQ_PROFILE and MC_HOST_MQ_QUEUE for the MQ tests.');
   process.exit(1);
 }
 
 const DIR = 'test/host';
 const OUT = 'out/test-host';
-const tests = readdirSync(DIR).filter((name) => name.endsWith('.host.ts'));
+const tests = readdirSync(DIR)
+  .filter((name) => name.endsWith('.host.ts'))
+  .filter((name) => (name === 'mq.host.ts' ? mq : zos));
 
 await esbuild.build({
   entryPoints: tests.map((name) => `${DIR}/${name}`),
@@ -45,7 +57,7 @@ await esbuild.build({
   logLevel: 'warning',
   // The credential manager is a native module and has to be loaded from
   // node_modules at run time, as it is in the extension.
-  external: ['vscode', '@zowe/secrets-for-zowe-sdk'],
+  external: ['vscode', '@zowe/secrets-for-zowe-sdk', 'ibmmq'],
 });
 
 const run = spawnSync(

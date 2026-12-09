@@ -292,7 +292,7 @@ export function historyDialog(lines: string[]): Promise<HistoryChoice | undefine
 
 /** `LPAR1 · JES · owner=SANJ` — enough to tell two saved views apart. */
 function describeLocation(location: PaneLocation): string {
-  const world = { local: 'Local', ds: 'DS', uss: 'USS', jes: 'JES' }[location.kind];
+  const world = { local: 'Local', ds: 'DS', uss: 'USS', jes: 'JES', mq: 'MQ' }[location.kind];
   const where = location.profile || (location.kind === 'local' ? 'this PC' : 'default profile');
   return `${where} · ${world} · ${location.path || '(top)'}`;
 }

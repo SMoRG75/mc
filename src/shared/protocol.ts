@@ -8,8 +8,8 @@
 
 export type PaneId = 'left' | 'right';
 
-/** The four worlds a pane can show. They all behave like a filesystem. */
-export type PaneKind = 'local' | 'ds' | 'uss' | 'jes';
+/** The five worlds a pane can show. They all behave like a filesystem. */
+export type PaneKind = 'local' | 'ds' | 'uss' | 'jes' | 'mq';
 
 /**
  * How the panel looks: `standard` takes its colours from the VS Code theme,
@@ -25,7 +25,8 @@ export const THEMES: readonly Theme[] = ['standard', 'neon'];
  * `profile` is a Zowe profile name; it is empty for `local` and means "the
  * default zosmf profile" when empty for the remote kinds. `path` is
  * interpreted by the provider: a directory for local/uss, a dataset filter or
- * PDS name for ds, and an owner/prefix filter or job id for jes.
+ * PDS name for ds, an owner/prefix filter or job id for jes, and a queue
+ * filter or queue name for mq.
  */
 export interface PaneLocation {
   kind: PaneKind;
@@ -212,6 +213,8 @@ export const PROFILE_TYPES: Readonly<Record<PaneKind, readonly string[]>> = {
   ds: ['zosmf', 'rse'],
   uss: ['zosmf', 'rse'],
   jes: ['zosmf', 'rse'],
+  // A queue manager reached over MQI: host, port, channel, queue manager.
+  mq: ['mqi'],
 };
 
 /** The profiles a pane in `kind` can be on — what its profile selector lists. */
@@ -220,10 +223,23 @@ export function profilesFor(kind: PaneKind, profiles: readonly ProfileDto[]): Pr
   return profiles.filter((profile) => types.includes(profile.type));
 }
 
-/** What an empty profile in `kind` stands for, if anything. */
+/**
+ * What an empty profile in `kind` stands for, if anything: the default of
+ * the first of its types that has one, and failing that the first profile of
+ * the first type that has any. `zowe config init` sets defaults only for the
+ * types Zowe knows, so a world of mc's own (MQ, on `mqi`) has none unless the
+ * user writes one in — and one profile and no default plainly means that one.
+ *
+ * `SessionManager` picks the same way; the two have to agree, or the selector
+ * names one profile while the pane is on another.
+ */
 export function defaultProfileFor(kind: PaneKind, profiles: readonly ProfileDto[]): ProfileDto | undefined {
   for (const type of PROFILE_TYPES[kind]) {
     const found = profiles.find((profile) => profile.type === type && profile.isDefault);
+    if (found) return found;
+  }
+  for (const type of PROFILE_TYPES[kind]) {
+    const found = profiles.find((profile) => profile.type === type);
     if (found) return found;
   }
   return undefined;

@@ -174,6 +174,18 @@ export class CommanderPanel {
     }
   }
 
+  /**
+   * The Zowe profiles changed on disk: the selectors list them again, and both
+   * panes list again through them — a pane that could not find its profile
+   * finds it now, and one whose profile is gone says so.
+   */
+  static async profilesChanged(): Promise<void> {
+    const panel = CommanderPanel.current;
+    if (!panel) return;
+    panel.post({ type: 'profiles', profiles: await panel.sessions.profiles().catch(() => []) });
+    for (const pane of ['left', 'right'] as PaneId[]) void panel.refresh(pane);
+  }
+
   private constructor(
     private readonly panel: vscode.WebviewPanel,
     private readonly context: vscode.ExtensionContext,
@@ -1287,7 +1299,8 @@ export class CommanderPanel {
    */
   private async commandHost(pane: PaneId): Promise<{ profile: string; host: ZosHost }> {
     const other: PaneId = pane === 'left' ? 'right' : 'left';
-    const remote = [pane, other].map((p) => this.panes[p].location).find((l) => l.kind !== 'local');
+    // A queue manager is no z/OS host to send commands to.
+    const remote = [pane, other].map((p) => this.panes[p].location).find((l) => l.kind !== 'local' && l.kind !== 'mq');
     const profile = remote?.profile ?? '';
     return { profile, host: await this.sessions.host(remote?.kind ?? 'ds', profile) };
   }

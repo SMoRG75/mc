@@ -28,6 +28,12 @@ test('a z/OS world lists its z/OSMF and RSE profiles, and none of another type',
   assert.deepEqual(profilesFor('ds', config).map((p) => p.name), ['test', 'prod', 'test-rse']);
 });
 
+test('a world with profiles but no default takes its first, as an mqi profile has none', () => {
+  assert.equal(defaultProfileFor('mq', [...config, profile('qm1', 'mqi'), profile('qm2', 'mqi')])?.name, 'qm1');
+  assert.equal(defaultProfileFor('mq', [profile('qm1', 'mqi'), profile('qm2', 'mqi', true)])?.name, 'qm2');
+  assert.equal(defaultProfileFor('mq', config), undefined);
+});
+
 test('the local disk lists no profiles', () => {
   assert.deepEqual(profilesFor('local', config), []);
 });

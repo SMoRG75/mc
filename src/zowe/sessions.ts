@@ -152,6 +152,29 @@ export class SessionManager {
     return memo(this.sessions, profileName, () => this.createSession(profileName));
   }
 
+  /**
+   * The properties of the profile a pane in `kind` is on, secure ones
+   * included, merged with the base profile the way Zowe merges them — for a
+   * world that is not z/OS's own services but keeps its connections in the
+   * same team configuration (MQ, on `mqi` profiles).
+   */
+  async profileArgs(kind: PaneKind, profileName: string): Promise<{ name: string; args: Record<string, unknown> }> {
+    const info = await this.profileInfo();
+    const types = PROFILE_TYPES[kind];
+    const attrs = profileName
+      ? types.flatMap((type) => info.getAllProfiles(type)).find((p) => p.profName === profileName)
+      : defaultOf(info, types);
+    if (!attrs) {
+      throw new UserFacingError(
+        profileName
+          ? `There is no ${types.join(' or ')} profile called '${profileName}'.`
+          : `There is no ${types.join(' or ')} profile in the Zowe configuration.`,
+        'The README, under "MQ", shows what one looks like in zowe.config.json.',
+      );
+    }
+    return { name: attrs.profName, args: schemalessArgs(info, attrs.profName) };
+  }
+
   private async createHost(kind: PaneKind, profileName: string): Promise<ZosHost> {
     const { host, profile } = await this.connect(kind, profileName);
     if (this.refused.has(fingerprint(host.session))) {
@@ -209,7 +232,7 @@ export class SessionManager {
     const types = PROFILE_TYPES[kind];
     const attrs = profileName
       ? types.flatMap((type) => info.getAllProfiles(type)).find((p) => p.profName === profileName)
-      : types.map((type) => info.getDefaultProfile(type)).find((p) => p !== null);
+      : defaultOf(info, types);
 
     // z/OSMF's own path, cache and all — which is also what tells the user
     // about a profile that is not there.
@@ -255,6 +278,10 @@ export class SessionManager {
   }
 
   private readArg(info: ProfileInfo, attrs: IProfAttrs, name: string): string | undefined {
+    if (!SCHEMA_TYPES.has(attrs.profType)) {
+      const value = schemalessArgs(info, attrs.profName)[name];
+      return value === undefined || value === null ? undefined : String(value);
+    }
     try {
       const merged = info.mergeArgsForProfile(attrs, { getSecureVals: false });
       const arg = merged.knownArgs.find((a) => a.argName === name);
@@ -264,6 +291,40 @@ export class SessionManager {
       return undefined;
     }
   }
+}
+
+/**
+ * The profile an empty name stands for in a world of `types`: as
+ * `defaultProfileFor` in shared/protocol.ts picks it, which the selector shows.
+ */
+function defaultOf(info: ProfileInfo, types: readonly string[]): IProfAttrs | undefined {
+  return types.map((type) => info.getDefaultProfile(type)).find((p) => p !== null)
+    ?? types.map((type) => info.getAllProfiles(type)[0]).find((p) => p !== undefined);
+}
+
+/** Profile types some installed Zowe piece has a schema for: z/OSMF's, and RSE's plug-in's. */
+const SCHEMA_TYPES = new Set(['zosmf', 'rse']);
+
+/**
+ * A profile's properties, secure ones included, for a type no schema
+ * describes — `mqi`, which is mc's own and which no Zowe plug-in registers.
+ *
+ * Zowe's `mergeArgsForProfile` refuses such a type outright ("Failed to load
+ * schema"), though everything it merges is there without one: the team
+ * configuration has read the secure values into its layers already. So the
+ * merge is done here, the way Zowe does it but narrower: the profile's own
+ * properties, and from the default base profile only host, user and password —
+ * who to log on as, where. A base profile's port or protocol is z/OSMF's and
+ * would be wrong for a queue manager.
+ */
+function schemalessArgs(info: ProfileInfo, profileName: string): Record<string, unknown> {
+  const profiles = info.getTeamConfig().api.profiles;
+  const own = (profiles.get(profileName, false) ?? {}) as Record<string, unknown>;
+  const base = (profiles.defaultGet('base') ?? {}) as Record<string, unknown>;
+  const fromBase = Object.fromEntries(['host', 'user', 'password']
+    .filter((key) => base[key] !== undefined && base[key] !== '')
+    .map((key) => [key, base[key]]));
+  return { ...fromBase, ...own };
 }
 
 /**

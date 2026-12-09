@@ -347,13 +347,14 @@ class App {
         return;
       }
 
-      // Alt+1..4, on the pane the cursor is in, and the same thing as clicking
+      // Alt+1..5, on the pane the cursor is in, and the same thing as clicking
       // the tab: back to where the pane last was in that world, or to the top
       // of it when it is already there.
       case 'kindLocal': return pane.showKind('local');
       case 'kindDs': return pane.showKind('ds');
       case 'kindUss': return pane.showKind('uss');
       case 'kindJes': return pane.showKind('jes');
+      case 'kindMq': return pane.showKind('mq');
 
       case 'enter': {
         const entry = pane.cursorEntry;

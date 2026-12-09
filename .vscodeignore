@@ -15,12 +15,33 @@ tsconfig.json
 # The logo as delivered; the panel uses the scaled copy built into dist/webview.
 images/ubidklogosmall.png
 **/*.ts
-# The credential manager is the only package left in node_modules. Its Rust
-# sources and install-time check are not needed at runtime; lib/index.js,
-# src/keyring/index.js and prebuilds/*.node are.
-node_modules/@zowe/secrets-for-zowe-sdk/src/keyring/**/*.rs
-node_modules/@zowe/secrets-for-zowe-sdk/src/keyring/Cargo.*
-node_modules/@zowe/secrets-for-zowe-sdk/src/keyring/napi.json
-node_modules/@zowe/secrets-for-zowe-sdk/src/keyring/*.md
-node_modules/@zowe/secrets-for-zowe-sdk/scripts/**
+# Two native packages are left in node_modules: the credential manager, and
+# ibmmq for the MQ panes. Everything else npm counts as a production
+# dependency is ibmmq's build tooling (node-gyp, prebuildify, node-addon-api
+# and what they pull in), not needed with its prebuilt binaries. vsce applies
+# every `!` after every exclusion, so what ships is listed file by file here
+# rather than excluded piece by piece.
+node_modules/**
+# The credential manager: lib/index.js, src/keyring/index.js and the
+# prebuilt binaries are what it loads; not its Rust sources or install check.
+!node_modules/@zowe/secrets-for-zowe-sdk/package.json
+!node_modules/@zowe/secrets-for-zowe-sdk/LICENSE
+!node_modules/@zowe/secrets-for-zowe-sdk/README.md
+!node_modules/@zowe/secrets-for-zowe-sdk/lib/index.js
+!node_modules/@zowe/secrets-for-zowe-sdk/src/keyring/index.js
+!node_modules/@zowe/secrets-for-zowe-sdk/prebuilds/*.node
+# ibmmq: lib/ and a binary per platform it has one for and VS Code runs on —
+# not AIX, which has no VS Code and is 18 MB of it. node-gyp-build is how it
+# finds the binary.
+!node_modules/ibmmq/package.json
+!node_modules/ibmmq/LICENSE
+!node_modules/ibmmq/README.md
+!node_modules/ibmmq/lib/**
+!node_modules/ibmmq/prebuilds/win32-x64/**
+!node_modules/ibmmq/prebuilds/linux-x64/**
+!node_modules/ibmmq/prebuilds/darwin-arm64/**
+!node_modules/node-gyp-build/package.json
+!node_modules/node-gyp-build/LICENSE
+!node_modules/node-gyp-build/index.js
+!node_modules/node-gyp-build/node-gyp-build.js
 !dist/**

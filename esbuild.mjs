@@ -35,7 +35,11 @@ const extension = {
   // which walks up from dist/ to the extension's node_modules. Without it the
   // credential manager fails to load and every secure value in
   // zowe.config.json reads as empty.
-  external: ['vscode', '@zowe/secrets-for-zowe-sdk'],
+  //
+  // ibmmq is native too, and the same goes for it: external, in node_modules.
+  // It is required only when an MQ pane first connects, since it looks for
+  // IBM's MQ client as it loads and throws when there is none.
+  external: ['vscode', '@zowe/secrets-for-zowe-sdk', 'ibmmq'],
   // What gets bundled is redistributed, so its licenses have to ship too.
   plugins: [noticesPlugin('dist/THIRD-PARTY-NOTICES.txt')],
 };

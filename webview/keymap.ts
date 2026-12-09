@@ -14,7 +14,7 @@ export type Action =
   | 'delete' | 'submit' | 'compare' | 'refresh' | 'swapPanes' | 'focusCommandLine'
   | 'quickFilter' | 'cancel' | 'nextView' | 'sortNext' | 'sortReverse'
   | 'editFilter' | 'favourites' | 'help' | 'search'
-  | 'kindLocal' | 'kindDs' | 'kindUss' | 'kindJes';
+  | 'kindLocal' | 'kindDs' | 'kindUss' | 'kindJes' | 'kindMq';
 
 const BINDINGS: Record<string, Action> = {
   ArrowUp: 'up',
@@ -71,6 +71,7 @@ const BINDINGS: Record<string, Action> = {
   'Alt+2': 'kindDs',
   'Alt+3': 'kindUss',
   'Alt+4': 'kindJes',
+  'Alt+5': 'kindMq',
 };
 
 /**
@@ -97,7 +98,7 @@ export const SHORTCUTS: readonly {
       ['Backspace', 'Up one level'],
       ['Tab', 'The other pane'],
       ['Ctrl+U', 'Swap the two panes'],
-      ['Alt+1 … Alt+4', 'Local · DS · USS · JES, in the pane you are in'],
+      ['Alt+1 … Alt+5', 'Local · DS · USS · JES · MQ, in the pane you are in'],
       ['Ctrl+J', 'Next tab in the pane header'],
       ['Ctrl+D', 'Saved views — and save the one on screen'],
     ],

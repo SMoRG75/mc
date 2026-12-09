@@ -29,8 +29,10 @@ await esbuild.build({
   sourcemap: 'inline',
   logLevel: 'warning',
   // Nothing under test touches these; a test that reaches one should fail
-  // loudly rather than pull the host API into the bundle.
-  external: ['vscode', '@zowe/secrets-for-zowe-sdk'],
+  // loudly rather than pull the host API into the bundle. ibmmq is native and
+  // looks for the MQ client as it loads: only its constants are read, from
+  // node_modules, never the module itself.
+  external: ['vscode', '@zowe/secrets-for-zowe-sdk', 'ibmmq'],
 });
 
 const run = spawnSync(

@@ -1,3 +1,5 @@
+import * as os from 'node:os';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { CommanderPanel } from './commanderPanel';
 import { ProviderRegistry } from './core/provider';
@@ -9,6 +11,8 @@ import { LocalProvider } from './providers/localProvider';
 import { DsProvider } from './providers/dsProvider';
 import { UssProvider } from './providers/ussProvider';
 import { JesProvider } from './providers/jesProvider';
+import { MqProvider } from './providers/mqProvider';
+import { profileConnections, type MqConnections } from './mq/client';
 
 export function activate(context: vscode.ExtensionContext): void {
   // Its own entry in the Output panel's list. How much goes into it is
@@ -32,6 +36,11 @@ export function activate(context: vscode.ExtensionContext): void {
     binaryExtensions: settings.binaryExtensions,
   }));
   providers.register(new JesProvider(sessions, { defaultOwner: settings.jesOwner }));
+  // Queue managers keep their connections in the same Zowe team configuration,
+  // as `mqi` profiles.
+  const mq = profileConnections(sessions);
+  mqConnections = mq;
+  providers.register(new MqProvider(mq, { pageSize: settings.pageSize }));
 
   const bridge = EditorBridge.register(context, providers, settings.transferDefaults, {
     codepage: settings.ebcdicCodepage,
@@ -56,13 +65,49 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('mc.key', (args?: { key?: string }) => {
       if (args?.key) CommanderPanel.forwardKey(args.key);
     }),
+    // Nor a changed zowe.config.json, which is not a VS Code setting: profiles
+    // added or edited there are read again without reloading the window.
+    zoweConfigWatcher(() => {
+      sessions.invalidate();
+      void mq.closeAll();
+      void CommanderPanel.profilesChanged();
+    }),
     // A changed team config must not leave stale sessions behind.
     vscode.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration('zowe')) sessions.invalidate();
+      if (event.affectsConfiguration('zowe')) {
+        sessions.invalidate();
+        void mq.closeAll();
+      }
     }),
   );
 }
 
-export function deactivate(): void {
-  // The panel disposes its own queue and timers via onDidDispose.
+let mqConnections: MqConnections | undefined;
+
+/**
+ * Watches the global team configuration — `zowe.config.json` and
+ * `zowe.config.user.json` in ZOWE_CLI_HOME, `~/.zowe` by default. A save
+ * comes as a burst of events, so they are run together.
+ */
+function zoweConfigWatcher(changed: () => void): vscode.Disposable {
+  const home = process.env.ZOWE_CLI_HOME || path.join(os.homedir(), '.zowe');
+  const watcher = vscode.workspace.createFileSystemWatcher(
+    new vscode.RelativePattern(vscode.Uri.file(home), 'zowe.config*.json'),
+  );
+  let timer: NodeJS.Timeout | undefined;
+  const soon = (): void => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      log.info('The Zowe configuration changed on disk; profiles are read again.');
+      changed();
+    }, 300);
+  };
+  const subscriptions = [watcher.onDidChange(soon), watcher.onDidCreate(soon), watcher.onDidDelete(soon)];
+  return vscode.Disposable.from(watcher, ...subscriptions, { dispose: () => clearTimeout(timer) });
+}
+
+export async function deactivate(): Promise<void> {
+  // The panel disposes its own queue and timers via onDidDispose. Queue
+  // managers are told the connections are over rather than left to notice.
+  await mqConnections?.closeAll();
 }
