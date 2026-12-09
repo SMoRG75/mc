@@ -15,9 +15,15 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # ibmmq's postinstall downloads IBM's MQ client into node_modules, and on
+      # the Windows runner fails to unpack it (PowerShell 7's Expand-Archive).
+      # Nothing here needs it: the unit tests read ibmmq's constants and never
+      # load the client, and the .vsix leaves it out, as users install their own.
+      MQIJS_NOREDIST: 'true'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
       # npm ci, not npm install: it installs exactly what package-lock.json

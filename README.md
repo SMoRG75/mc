@@ -32,6 +32,11 @@ npm install
 npm run build          # or: npm run watch
 ```
 
+`ibmmq` downloads IBM's MQ client into `node_modules` when it installs, which
+mc never uses — the MQ pane loads the one the user installed. Setting
+`MQIJS_NOREDIST=true` first skips the download. CI sets it: on GitHub's
+Windows runner the unpacking fails under PowerShell 7, and with it `npm ci`.
+
 Press `F5` in VS Code to start an Extension Development Host, and run the
 command **Mainframe Commander: Open** (`Ctrl+Shift+Alt+M`). `F1` in the panel lists
 every shortcut; the list itself is `SHORTCUTS` in
