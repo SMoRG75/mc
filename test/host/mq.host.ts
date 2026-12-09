@@ -277,3 +277,54 @@ test('a dead letter shows why it died and its properties, and goes back onto a q
   assert.ok(replayed, 'it is back on a queue, as RFH2 › MQSTR');
   assert.match(String(await mq.read(at, replayed, options({ mode: 'auto' }), signal())), /^  usr\.Color  red$/m);
 });
+
+test('F3 lays out a JSON body, and an XML one by what its RFH2 says it is', async () => {
+  const json = `{"order":42,"test":"${correlId.toString('hex')}","lines":[{"sku":"A-1","qty":2}]}`;
+  const xml = `<order id="42"><test>${correlId.toString('hex')}</test><line sku="A-1"/></order>`;
+  await withQueue(mqi().MQC.MQOO_OUTPUT, (mod, q, hConn) => {
+    const { MQC } = mod;
+    const put = (body: string, domain?: string): void => {
+      const pmo = new mod.MQPMO();
+      pmo.Options = MQC.MQPMO_NO_SYNCPOINT;
+      if (domain) {
+        // What a JMS client or a broker writes into the mcd folder; the
+        // queue manager hands it back as an RFH2 because mc asks for one.
+        let handle: Mq.HMSG | undefined;
+        mod.CrtMh(hConn, new mod.MQCMHO(), (err, mh) => { if (!err) handle = mh; });
+        mod.SetMp(hConn, handle!, new mod.MQSMPO(), 'mcd.Msd', new mod.MQPD(), domain);
+        pmo.OriginalMsgHandle = handle!;
+      }
+      const md = new mod.MQMD();
+      md.Format = MQC.MQFMT_STRING;
+      md.CodedCharSetId = 1208;
+      md.CorrelId = correlId;
+      mod.PutSync(q, md, pmo, body);
+    };
+    put(json);
+    put(xml, 'xmlnsc');
+  });
+
+  const { at, entries } = await ours();
+  const page = async (needle: string): Promise<string> => {
+    for (const entry of entries) {
+      const text = String(await mq.read(at, entry, options({ mode: 'auto' }), signal()));
+      if (text.includes(needle)) return text;
+    }
+    assert.fail(`no message holds ${needle}`);
+  };
+  const jsonPage = await page('"order": 42');
+  assert.match(jsonPage, /Body, laid out as JSON/);
+  assert.match(jsonPage, /^ {6}"sku": "A-1",$/m);
+
+  const xmlPage = await page('<order id="42">');
+  assert.match(xmlPage, /^  mcd\.Msd  xmlnsc$/m);
+  assert.match(xmlPage, /Body, laid out as XML — MQSTR, CCSID 1208/);
+  assert.match(xmlPage, /^  <line sku="A-1"\/>$/m);
+
+  // F5 still copies the bytes as they were put, not the layout.
+  const xmlEntry = entries.find((e) => (e.dto.cells.data ?? '').startsWith('<order'));
+  assert.ok(xmlEntry);
+  const sink = collector();
+  await mq.readTo(at, xmlEntry, options(), sink, signal());
+  assert.ok(sink.bytes().toString('utf8').endsWith(xml));
+});

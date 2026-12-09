@@ -455,6 +455,11 @@
           "maximum": 1000,
           "markdownDescription": "How many commands the command line remembers between sessions. `↑` and `↓` on the command line go back and forth through them, and `history` lists them to pick from. `0` remembers none and forgets the ones kept so far."
         },
+        "mc.mq.formatBodies": {
+          "type": "boolean",
+          "default": true,
+          "description": "F3 on an MQ message lays out a body that is JSON or XML one element to a line, indented. Only the view changes: F5 copies the bytes as they are on the queue."
+        },
         "mc.list.pageSize": {
           "type": "number",
           "default": 1000,

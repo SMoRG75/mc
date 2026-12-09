@@ -43,6 +43,7 @@ export function activate(context: vscode.ExtensionContext): void {
   providers.register(new MqProvider(mq, {
     pageSize: settings.pageSize,
     binaryExtensions: settings.binaryExtensions,
+    formatBodies: settings.mqFormatBodies,
   }));
 
   const bridge = EditorBridge.register(context, providers, settings.transferDefaults, {

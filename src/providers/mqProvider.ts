@@ -61,7 +61,12 @@ export class MqProvider implements PaneProvider {
 
   constructor(
     private readonly connections: MqConnections,
-    private readonly settings: { pageSize: () => number; binaryExtensions: () => readonly string[] },
+    private readonly settings: {
+      pageSize: () => number;
+      binaryExtensions: () => readonly string[];
+      /** `mc.mq.formatBodies`: whether F3 lays out JSON and XML bodies. */
+      formatBodies?: () => boolean;
+    },
   ) {}
 
   label(loc: PaneLocation): string {
@@ -243,7 +248,9 @@ export class MqProvider implements PaneProvider {
     }
     const { body, qmgr } = await this.body(loc, ref, signal);
     if (options.mode === 'binary') return body;
-    return Buffer.from(renderMessage({ qmgr, queue: ref.queue }, ref.message, body, reasonName), 'utf8');
+    return Buffer.from(renderMessage(
+      { qmgr, queue: ref.queue }, ref.message, body, reasonName, this.settings.formatBodies?.() ?? true,
+    ), 'utf8');
   }
 
   /**

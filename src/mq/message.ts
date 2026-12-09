@@ -7,6 +7,7 @@ import { decodeCcsid, ebcdicPage } from './codepages';
 import {
   folderProperties, formatChain, parseHeaders, type DeadLetterHeader, type ParsedMessage, type Rfh2Header, type Shape,
 } from './headers';
+import { formatBody } from './formatters';
 import { PCF } from './pcf';
 
 /**
@@ -169,10 +170,14 @@ function pairs(rows: [string, string][]): string[] {
 
 /**
  * What F3 shows: the descriptor, then the body — as text when the MQMD says it
- * is text in a CCSID that can be read, in hex otherwise.
+ * is text in a CCSID that can be read, in hex otherwise. Text that is JSON or
+ * XML is laid out one element to a line unless `layout` is off
+ * (`mc.mq.formatBodies`); a body cut short is never laid out, since what is
+ * missing would make it look broken when it is not.
  */
 export function renderMessage(
   where: { qmgr: string; queue: string }, message: BrowsedMessage, body: Buffer, names?: ReasonNames,
+  layout = true,
 ): string {
   const { md } = message;
   const reply = md.replyToQ.trim()
@@ -208,17 +213,39 @@ export function renderMessage(
   const described = parsed.headers.length > 0
     ? ` — ${parsed.payload.format.trim() || 'no format'}, CCSID ${parsed.payload.ccsid}`
     : '';
+  const formatted = text !== undefined && layout && truncated.length === 0
+    ? formatBody(text, domainOf(parsed))
+    : undefined;
+  const title = text === undefined ? 'Body, in hex'
+    : formatted ? `Body, laid out as ${formatted.language.toUpperCase()}` : 'Body';
   return [
     ...pairs(rows),
     ...parsed.headers.flatMap((header) => ['', ...renderHeader(header, names)]),
     ...(parsed.problem ? ['', parsed.problem] : []),
     '',
-    `${'─'.repeat(20)} ${text === undefined ? 'Body, in hex' : 'Body'}${described} ${'─'.repeat(20)}`,
+    `${'─'.repeat(20)} ${title}${described} ${'─'.repeat(20)}`,
     ...truncated,
     // Control characters as dots, as ISPF browse shows them; line breaks and tabs stay.
     // eslint-disable-next-line no-control-regex
-    ...(text === undefined ? hexDump(payload, parsed.payload.ccsid) : [text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '.')]),
+    ...(text === undefined ? hexDump(payload, parsed.payload.ccsid) : [(formatted?.text ?? text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '.')]),
   ].join('\n');
+}
+
+/**
+ * What the message's own RFH2 says its body is: the `Msd` of the `mcd`
+ * folder, which JMS and the integration brokers fill in — the last one found,
+ * as the header nearest the body is the one that describes it.
+ */
+function domainOf(parsed: ParsedMessage): string | undefined {
+  let domain: string | undefined;
+  for (const header of parsed.headers) {
+    if (header.kind !== 'rfh2') continue;
+    for (const xml of header.folders) {
+      const msd = folderProperties(xml)?.find((p) => p.name === 'mcd.Msd');
+      if (msd && !msd.nil) domain = msd.value.trim();
+    }
+  }
+  return domain;
 }
 
 function section(title: string): string {

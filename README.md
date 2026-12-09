@@ -106,6 +106,15 @@ whatever the queue's PROPCTL says, so none are left out. `SYSTEM.*` and
 temporary dynamic queues — programs' reply queues, mc's own among them — stay
 out of the list until `Ctrl+F` asks for them.
 
+A body that is JSON or XML is laid out in `F3` one member or element to a
+line, indented, however it travelled. What the RFH2's `mcd.Msd` says decides
+which it is — `xmlnsc` or `jms_map` is XML, `json` is JSON, and `mrm`, `blob`
+or `jms_bytes` is neither — and the first character decides when there is no
+domain. JSON keeps its numbers and keys exactly as written; a body that is not
+well-formed, or was cut short, is shown as it came. Only the view changes:
+`F5` copies the bytes as they are on the queue, and `mc.mq.formatBodies: false`
+shows every body as it came.
+
 `F5` copies messages out as files, byte for byte, and files onto an open
 queue as messages: text as `MQSTR` in UTF-8, bytes with no format, by the same
 mode and binary extensions as any other copy. Between two MQ panes a message
