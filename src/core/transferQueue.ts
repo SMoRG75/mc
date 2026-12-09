@@ -90,6 +90,10 @@ export class TransferQueue {
     while (this.running < Math.max(1, this.concurrency())) {
       const next = this.jobs.find((j) => j.state === 'queued');
       if (!next) return;
+      // Into an ordered target, one at a time: nothing beside it, and it
+      // beside nothing, so the order they were asked in is the order they land.
+      const orderedRunning = this.jobs.some((j) => j.state === 'running' && j.target.ordered);
+      if (this.running > 0 && (next.target.ordered || orderedRunning)) return;
       next.state = 'running';
       this.running += 1;
       this.publish();

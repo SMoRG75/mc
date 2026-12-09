@@ -87,14 +87,26 @@ perfectly and then reads every secure value in `zowe.config.json` as empty.
 
 ### MQ
 
-An MQ world is being built: `Alt+5`, or the MQ tab in a pane. So far it
-browses. A pane is on one queue manager and lists its queues — local, alias,
-remote, model, with their depth; `SYSTEM.*` hidden until `Ctrl+F` shows them —
-and `Enter` on a local or alias queue lists the messages on it, browsed, so
-looking takes nothing off the queue. `F3` on a message shows its MQMD and its
-body, as text when the MQMD says `MQSTR` in a CCSID mc can read and in hex
-otherwise; `Shift+F3` shows the body decoded as EBCDIC; `F5` copies bodies out
-byte for byte. `F3` on a queue shows its attributes.
+An MQ world is being built: `Alt+5`, or the MQ tab in a pane. A pane is on
+one queue manager and lists its queues — local, alias, remote, model, with
+their depth; `SYSTEM.*` hidden until `Ctrl+F` shows them — and `Enter` on a
+local or alias queue lists the messages on it, browsed, so looking takes
+nothing off the queue. `F3` on a message shows its MQMD and its body, as text
+when the MQMD says `MQSTR` in a CCSID mc can read and in hex otherwise;
+`Shift+F3` shows the body decoded as EBCDIC. `F3` on a queue shows its
+attributes.
+
+`F5` copies messages out as files, byte for byte, and files onto an open
+queue as messages: text as `MQSTR` in UTF-8, bytes with no format, by the same
+mode and binary extensions as any other copy. Between two MQ panes a message
+keeps its format, CCSID, encoding, persistence, priority, expiry, CorrelId and
+reply-to, and gets a new MsgId, as every put does; the context (who put it,
+when) is the user's own. Puts go one at a time, so several arrive in the order
+they were marked. `F6` moves: a copy, then the original got off. `F8` gets
+the marked messages off the queue. A whole queue copied onto the queue list
+goes into the queue of the same name there, which has to exist: mc defines,
+deletes and empties no queues itself, and a message cannot be edited where it
+is — MQ has no way to change one, only to get it and put another.
 
 A queue manager is a Zowe profile of type `mqi` in the same `zowe.config.json`,
 user and password in the credential store as for any other profile:

@@ -40,7 +40,10 @@ export function activate(context: vscode.ExtensionContext): void {
   // as `mqi` profiles.
   const mq = profileConnections(sessions);
   mqConnections = mq;
-  providers.register(new MqProvider(mq, { pageSize: settings.pageSize }));
+  providers.register(new MqProvider(mq, {
+    pageSize: settings.pageSize,
+    binaryExtensions: settings.binaryExtensions,
+  }));
 
   const bridge = EditorBridge.register(context, providers, settings.transferDefaults, {
     codepage: settings.ebcdicCodepage,

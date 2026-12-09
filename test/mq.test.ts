@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { Readable } from 'node:stream';
 import assert from 'node:assert/strict';
 import { describeMqError, mqProfile, type MqProfile } from '../src/mq/client';
 import { decodeCcsid } from '../src/mq/codepages';
@@ -243,11 +244,26 @@ test('an MQ pane path carries the queue filter and the queue', () => {
   assert.equal(toPath({ queues: '*', system: false }), '');
   assert.equal(toPath({ queues: 'APP.*', system: true, queue: 'APP.REQ' }), 'queues=APP.*;system=show;queue=APP.REQ');
 
-  const provider = new MqProvider({} as MqConnections, { pageSize: () => 100 });
+  const provider = new MqProvider({} as MqConnections, { pageSize: () => 100, binaryExtensions: () => [] });
   const inQueue = at('queues=APP.*;queue=APP.REQ');
   assert.equal(provider.parent(inQueue)?.path, 'queues=APP.*');
   assert.equal(provider.parent(at('queues=APP.*')), undefined);
   assert.equal(provider.resolve(at('queues=APP.*'), 'APP.REPLY').location.path, 'queues=APP.*;queue=APP.REPLY');
   assert.deepEqual(provider.resolve(inQueue, '..'), { location: at('queues=APP.*'), cursor: 'APP.REQ' });
   assert.equal(provider.applyFilter(inQueue, { queues: 'DEV.*', system: 'hide' }).path, 'queues=DEV.*');
+});
+
+test('messages are put and deleted inside a queue; on the list, queues are only copied into', async () => {
+  const provider = new MqProvider({} as MqConnections, { pageSize: () => 100, binaryExtensions: () => [] });
+  const at = (path: string) => ({ kind: 'mq' as const, profile: 'qm1', path });
+  assert.deepEqual(provider.capabilities(at('queue=DEV.QUEUE.1')), { write: true, delete: true, rename: false, create: false, submit: false });
+  assert.deepEqual(provider.capabilities(at('')), { write: true, delete: false, rename: false, create: false, submit: false });
+  assert.equal(provider.ordered, true);
+  const options = { mode: 'auto', codepage: 'IBM-037', longLines: 'wrap', onConflict: 'ask', destination: '*' } as const;
+  await assert.rejects(
+    provider.writeFrom(at(''), 'a.txt', Readable.from([Buffer.from('x')]), options, new AbortController().signal),
+    /onto a queue, not onto the list of queues/,
+  );
+  await assert.rejects(provider.write(), /cannot be changed/);
+  await assert.rejects(provider.remove(at(''), []), /does not delete queues/);
 });

@@ -136,6 +136,14 @@ export interface FolderShape {
 export interface PaneProvider {
   readonly kind: PaneKind;
 
+  /**
+   * Transfers into this world run one at a time, in the order they were
+   * asked for — a queue keeps messages in the order they were put, and a
+   * copy of several should arrive as they were. Everywhere else, they run a
+   * few at once.
+   */
+  readonly ordered?: boolean;
+
   /** Human-readable label for the pane header, e.g. `LPAR1` or `This PC`. */
   label(loc: PaneLocation): string;
 

@@ -1,6 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { PassThrough, Readable } from 'node:stream';
 import type * as Mq from 'ibmmq';
 import type { Entry } from '../../src/core/provider';
 import { mqi, mqProfile, profileConnections } from '../../src/mq/client';
@@ -18,7 +19,7 @@ const PROFILE = process.env.MC_HOST_MQ_PROFILE ?? '';
 const QUEUE = process.env.MC_HOST_MQ_QUEUE ?? '';
 
 const connections = profileConnections(sessions);
-const mq = new MqProvider(connections, { pageSize: () => 5000 });
+const mq = new MqProvider(connections, { pageSize: () => 5000, binaryExtensions: () => ['.bin'] });
 const top: PaneLocation = { kind: 'mq', profile: PROFILE, path: '' };
 const correlId = randomBytes(24);
 
@@ -147,4 +148,56 @@ test('F3 shows text as text, EBCDIC decoded and binary in hex; the bytes come ba
   await mq.readTo(at, binary, options(), sink, signal());
   assert.deepEqual(sink.bytes(), BINARY);
   assert.match(mq.describe(at, binary).name, new RegExp(`^${QUEUE.replace(/\./g, '\\.')}\\.\\d{6}\\.bin$`));
+});
+
+/** A message the test finds by its body, since a file put through F5 has no CorrelId of the test's. */
+async function byBody(at: PaneLocation, body: Buffer): Promise<Entry[]> {
+  const listing = await mq.list(at, signal());
+  const found: Entry[] = [];
+  for (const entry of listing.entries) {
+    if ((await mq.read(at, entry, options({ mode: 'binary' }), signal())).equals(body)) found.push(entry);
+  }
+  return found;
+}
+
+test('F5 puts a file as a message — text as MQSTR in UTF-8, a binary one with no format — and F8 takes it off', async () => {
+  const { at } = await ours();
+  const text = Buffer.from(`mc put test ${correlId.toString('hex')} — æøå`, 'utf8');
+  const bytes = Buffer.concat([Buffer.from([0, 1, 2]), correlId]);
+  await mq.writeFrom(at, 'note.txt', Readable.from([text]), options({ mode: 'auto' }), signal());
+  await mq.writeFrom(at, 'blob.bin', Readable.from([bytes]), options({ mode: 'auto' }), signal());
+
+  const [put] = await byBody(at, text);
+  const [blob] = await byBody(at, bytes);
+  assert.ok(put && blob, 'both are on the queue');
+  const md = (entry: Entry) => (entry.ref as { message: { md: { format: string; ccsid: number } } }).message.md;
+  assert.equal(md(put).format.trim(), 'MQSTR');
+  assert.equal(md(put).ccsid, 1208);
+  assert.equal(md(blob).format.trim(), '');
+
+  await mq.remove(at, [put, blob]);
+  assert.deepEqual(await byBody(at, text), []);
+  assert.deepEqual(await byBody(at, bytes), []);
+  // Deleting what is already gone is not an error.
+  await mq.remove(at, [put]);
+});
+
+test('a message copied from one MQ pane to another keeps its descriptor', async () => {
+  const { at, entries } = await ours();
+  const ebcdic = entries[1]!;
+  // What the transfer queue does: one stream, the source's readTo into it and
+  // the target's writeFrom out of it.
+  const pipe = new PassThrough();
+  await Promise.all([
+    mq.readTo(at, ebcdic, options(), pipe, signal()),
+    mq.writeFrom(at, 'copy', pipe, options({ mode: 'auto' }), signal()),
+  ]);
+  const after = (await ours()).entries;
+  assert.equal(after.length, 4, 'the copy is there, with the CorrelId of the original');
+  const copy = after[3]!;
+  const md = (copy.ref as { message: { md: { format: string; ccsid: number; msgId: Buffer } } }).message.md;
+  assert.equal(md.format.trim(), 'MQSTR');
+  assert.equal(md.ccsid, 500);
+  assert.ok(!md.msgId.equals((ebcdic.ref as { message: { md: { msgId: Buffer } } }).message.md.msgId), 'with a MsgId of its own');
+  assert.deepEqual(await mq.read(at, copy, options({ mode: 'binary' }), signal()), EBCDIC);
 });

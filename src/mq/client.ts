@@ -176,6 +176,11 @@ const SENTENCES: Record<number, (verb: string, profile: MqProfile) => [string, s
   2016: () => ['Get is inhibited on this queue, which stops browsing too.', 'An administrator has set GET(DISABLED) on it.'],
   2033: () => ['The message is no longer on the queue.', 'Something got it since the list was made — press F2.'],
   2009: () => ['The connection to the queue manager was lost.', 'Press F2 to connect again.'],
+  2051: () => ['Put is inhibited on this queue.', 'An administrator has set PUT(DISABLED) on it.'],
+  2053: () => ['The queue is full.', 'It holds as many messages as its MAXDEPTH allows.'],
+  2030: () => ['The message is longer than the queue takes.', 'Its MAXMSGL is lower; an administrator can raise it.'],
+  2031: () => ['The message is longer than the queue manager takes.', 'Its MAXMSGL is lower; an administrator can raise it.'],
+  2045: () => ['Messages cannot be put on or got from that kind of queue.', 'A model queue is only a template.'],
 };
 
 /** An `MQError` as something the user can act on, with the reason code kept at the bottom. */
@@ -423,6 +428,75 @@ export class MqConnection {
     }
   }
 
+  /**
+   * Puts one message on `queue`, and says its MsgId. Always a new MsgId, as
+   * MQ gives every put: a copy that kept the original's would be two messages
+   * no one can tell apart. The context — who put it, when, from where — is the
+   * user's own; setting another's needs authority few users have.
+   */
+  async put(queue: string, body: Buffer, descriptor: PutDescriptor): Promise<Buffer> {
+    const { mq } = this;
+    const { MQC } = mq;
+    const md = new mq.MQMD();
+    md.Format = descriptor.format as Mq.MQMD['Format'];
+    md.CodedCharSetId = descriptor.ccsid;
+    md.Encoding = descriptor.encoding;
+    md.Persistence = descriptor.persistence ?? MQC.MQPER_PERSISTENCE_AS_Q_DEF;
+    md.Priority = descriptor.priority ?? MQC.MQPRI_PRIORITY_AS_Q_DEF;
+    md.Expiry = descriptor.expiry !== undefined && descriptor.expiry > 0 ? descriptor.expiry : MQC.MQEI_UNLIMITED;
+    md.MsgType = descriptor.msgType ?? MQC.MQMT_DATAGRAM;
+    if (descriptor.feedback) md.Feedback = descriptor.feedback;
+    if (descriptor.correlId) md.CorrelId = descriptor.correlId;
+    if (descriptor.replyToQ?.trim()) {
+      md.ReplyToQ = descriptor.replyToQ.trim();
+      md.ReplyToQMgr = descriptor.replyToQMgr?.trim() ?? '';
+    }
+    const od = new mq.MQOD();
+    od.ObjectName = queue;
+    const pmo = new mq.MQPMO();
+    pmo.Options = MQC.MQPMO_NO_SYNCPOINT | MQC.MQPMO_NEW_MSG_ID | MQC.MQPMO_FAIL_IF_QUIESCING;
+    await new Promise<void>((resolve, reject) => {
+      mq.Put1(this.hConn, od, md, pmo, body, (err) => (err ? reject(err) : resolve()));
+    });
+    return Buffer.from(md.MsgId);
+  }
+
+  /**
+   * Gets each of `messages` off `queue`, found by MsgId and CorrelId, and
+   * says how many were still there. Only enough of each is read to take it
+   * off: a truncated get with ACCEPT_TRUNCATED_MSG removes the whole message.
+   */
+  async take(queue: string, messages: readonly { msgId: Buffer; correlId: Buffer }[], signal: AbortSignal): Promise<number> {
+    const { mq } = this;
+    const { MQC } = mq;
+    const od = new mq.MQOD();
+    od.ObjectName = queue;
+    const handle = await openObject(mq, this.hConn, od, MQC.MQOO_INPUT_AS_Q_DEF | MQC.MQOO_FAIL_IF_QUIESCING);
+    try {
+      let taken = 0;
+      const buffer = Buffer.alloc(1);
+      for (const message of messages) {
+        signal.throwIfAborted();
+        const md = new mq.MQMD();
+        md.MsgId = message.msgId;
+        md.CorrelId = message.correlId;
+        const gmo = new mq.MQGMO();
+        gmo.Options = MQC.MQGMO_NO_WAIT | MQC.MQGMO_NO_SYNCPOINT | MQC.MQGMO_ACCEPT_TRUNCATED_MSG
+          | MQC.MQGMO_FAIL_IF_QUIESCING;
+        gmo.MatchOptions = MQC.MQMO_MATCH_MSG_ID | MQC.MQMO_MATCH_CORREL_ID;
+        const { rc } = getSync(mq, handle, md, gmo, buffer);
+        // Gone already — got by someone else since the list was made — is what
+        // deleting it was for.
+        if (rc === 2033) continue;
+        if (rc !== 0 && rc !== 2079) throw Object.assign(new Error(`MQGET ${rc}`), { mqrc: rc, verb: 'GET' });
+        taken += 1;
+      }
+      return taken;
+    } finally {
+      await closeObject(mq, handle).catch(() => undefined);
+    }
+  }
+
   /** One message, whole, found by its MsgId and CorrelId — browsed, so it stays on the queue. */
   async read(
     queue: string, msgId: Buffer, correlId: Buffer, expected: number, signal: AbortSignal,
@@ -455,6 +529,22 @@ export class MqConnection {
       await closeObject(mq, handle).catch(() => undefined);
     }
   }
+}
+
+/** What a put sets in the MQMD: the descriptor of a message being copied, or a file's. */
+export interface PutDescriptor {
+  format: string;
+  ccsid: number;
+  encoding: number;
+  persistence?: number;
+  priority?: number;
+  /** Tenths of a second, or -1 for unlimited. */
+  expiry?: number;
+  correlId?: Buffer;
+  replyToQ?: string;
+  replyToQMgr?: string;
+  msgType?: number;
+  feedback?: number;
 }
 
 /** MQGET with no wait, its reason code returned rather than thrown: 2033 and 2079 are answers here. */
@@ -565,17 +655,23 @@ export class MqConnections {
 
   /**
    * Runs `call` on the connection for `profileName`. A connection found lost
-   * is made again and `call` run once more — everything here only reads, so
-   * running it twice does no harm.
+   * is made again and a `call` that only reads is run once more. One that
+   * puts or gets is not: the connection may have broken after the queue
+   * manager did it, and a second go would put the message twice or take
+   * another one.
    */
-  async run<T>(profileName: string, call: (connection: MqConnection) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  async run<T>(
+    profileName: string, call: (connection: MqConnection) => Promise<T>, signal?: AbortSignal,
+    { retry = true }: { retry?: boolean } = {},
+  ): Promise<T> {
     const profile = await this.profileOf(profileName);
     return this.calls.run(profileName, async () => {
       try {
         return await call(await this.connection(profileName, profile));
       } catch (err) {
         const rc = reason(err);
-        if (rc === undefined || !BROKEN.has(rc) || !this.connections.has(profileName)) {
+        if (rc !== undefined && BROKEN.has(rc) && !retry) await this.drop(profileName);
+        if (rc === undefined || !BROKEN.has(rc) || !retry || !this.connections.has(profileName)) {
           throw describeMqError(err, profile);
         }
         log.info(`MQ profile '${profileName}': the connection was lost (MQRC ${rc}); connecting again.`);

@@ -133,3 +133,37 @@ test('cancelling a running copy stops both sides and leaves no partial file', as
   assert.ok(source.stopped);
   assert.deepEqual(await fs.readdir(to), []);
 });
+
+test('transfers into an ordered target run one at a time, in the order asked', async () => {
+  const landed: string[] = [];
+  let running = 0;
+  let most = 0;
+  const source = {
+    kind: 'local',
+    describe: (_loc: PaneLocation, entry: Entry) => ({ name: entry.dto.name, text: false }),
+    readTo: async (_loc: PaneLocation, entry: Entry, _options: TransferOptions, sink: Writable) => {
+      // The first is the slowest to read: run side by side, it would land last.
+      await new Promise((resolve) => setTimeout(resolve, entry.dto.name === 'a' ? 30 : 1));
+      sink.end(Buffer.from(entry.dto.name));
+    },
+  } as unknown as PaneProvider;
+  const target = {
+    kind: 'mq',
+    ordered: true,
+    writeFrom: async (_loc: PaneLocation, name: string, stream: NodeJS.ReadableStream) => {
+      running += 1;
+      most = Math.max(most, running);
+      for await (const _ of stream) { /* read it all */ }
+      landed.push(name);
+      running -= 1;
+    },
+  } as unknown as PaneProvider;
+  const entry = (name: string) => ({ dto: { id: name, name, kind: 'file', cells: {} }, ref: undefined } as Entry);
+  const queue = new TransferQueue(() => 3, () => undefined, () => undefined);
+  const loc: PaneLocation = { kind: 'mq', profile: '', path: 'queue=Q' };
+  await queue.enqueue(['a', 'b', 'c'].map((name) => ({
+    source, sourceLoc: at('/'), target, targetLoc: loc, entry: entry(name), name, options, move: false,
+  })));
+  assert.deepEqual(landed, ['a', 'b', 'c']);
+  assert.equal(most, 1);
+});

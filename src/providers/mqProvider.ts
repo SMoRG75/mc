@@ -2,7 +2,10 @@ import type { Readable, Writable } from 'node:stream';
 import type { Capabilities, ColumnDef, FilterDto, PaneLocation, TransferOptions } from '../shared/protocol';
 import type { Entry, Listing, ListOptions, PaneProvider, SourceItem } from '../core/provider';
 import { UserFacingError } from '../core/errors';
+import { resolveMode } from '../core/text';
 import type { MqConnections } from '../mq/client';
+import { attachDescriptor, descriptorOf } from '../mq/envelope';
+import { NATIVE_ENCODING, PCF } from '../mq/pcf';
 import { hex, preview, putTimestamp, renderMessage, type BrowsedMessage } from '../mq/message';
 import {
   browsable, inquiryName, isSystemQueue, matches, queueTypeName, renderQueue, type QueueInfo,
@@ -43,23 +46,32 @@ const PLATFORMS: Record<number, string> = {
  * the messages on a queue are the files in it — browsed, never got, so
  * looking changes nothing on the queue.
  *
- * This first version only reads: F3 shows a message's descriptor and body,
- * Shift+F3 its body as EBCDIC, F5 copies bodies out as files.
+ * F3 shows a message's descriptor and body, Shift+F3 its body as EBCDIC. F5
+ * copies bodies out as files, and files onto a queue as messages; F8 gets
+ * messages off. A message is never changed where it is: MQ cannot do that.
  */
 export class MqProvider implements PaneProvider {
   readonly kind = 'mq' as const;
+  /** A queue is in the order things were put on it, so puts go one at a time. */
+  readonly ordered = true;
 
   constructor(
     private readonly connections: MqConnections,
-    private readonly settings: { pageSize: () => number },
+    private readonly settings: { pageSize: () => number; binaryExtensions: () => readonly string[] },
   ) {}
 
   label(loc: PaneLocation): string {
     return loc.profile || '(default)';
   }
 
-  capabilities(): Capabilities {
-    return { write: false, delete: false, rename: false, create: false, submit: false };
+  /**
+   * Inside a queue, messages can be put and deleted. On the list of queues,
+   * a whole queue can be copied into the queue of the same name, but nothing
+   * is deleted: mc does not delete queues.
+   */
+  capabilities(loc: PaneLocation): Capabilities {
+    const inQueue = Boolean(parseLocation(loc).queue);
+    return { write: true, delete: inQueue, rename: false, create: false, submit: false };
   }
 
   async list(loc: PaneLocation, signal: AbortSignal, options?: ListOptions): Promise<Listing> {
@@ -230,14 +242,27 @@ export class MqProvider implements PaneProvider {
     return Buffer.from(renderMessage({ qmgr, queue: ref.queue }, ref.message, body), 'utf8');
   }
 
-  /** F5: a message's body, byte for byte — what an application got would get. */
+  /**
+   * F5: a message's body, byte for byte — what an application got would get.
+   * Its descriptor goes along with it, for an MQ pane at the other end.
+   */
   async readTo(
     loc: PaneLocation, entry: Entry, options: TransferOptions, sink: Writable, signal: AbortSignal,
   ): Promise<void> {
     const ref = entry.ref as MqRef;
-    const data = ref.kind === 'message'
-      ? (await this.body(loc, ref, signal)).body
-      : await this.read(loc, entry, options, signal);
+    let data: Buffer;
+    if (ref.kind === 'message') {
+      const { md } = ref.message;
+      attachDescriptor(sink, {
+        format: md.format, ccsid: md.ccsid, encoding: md.encoding,
+        persistence: md.persistence, priority: md.priority, expiry: md.expiry,
+        correlId: md.correlId, replyToQ: md.replyToQ, replyToQMgr: md.replyToQMgr,
+        msgType: md.msgType, feedback: md.feedback,
+      });
+      data = (await this.body(loc, ref, signal)).body;
+    } else {
+      data = await this.read(loc, entry, options, signal);
+    }
     await new Promise<void>((resolve, reject) => {
       sink.once('error', reject);
       sink.end(data, resolve);
@@ -254,37 +279,122 @@ export class MqProvider implements PaneProvider {
     }), signal);
   }
 
+  /**
+   * What saving an editor would do — and a message on a queue cannot be
+   * changed, only got and put again, which would give it a new MsgId and a
+   * place at the back of the queue. So F4 and Ctrl+S do not pretend to.
+   */
   async write(): Promise<void> {
-    throw readOnly();
+    throw new UserFacingError(
+      'A message on a queue cannot be changed.',
+      'MQ has no way to edit a message in place. To put a changed copy, save it as a file and copy that onto the queue with F5.',
+    );
   }
 
-  async writeFrom(_loc: PaneLocation, _name: string, source: Readable): Promise<void> {
-    source.destroy();
-    throw readOnly();
+  /**
+   * F5 onto a queue: the file, or the message, put as one message. A message
+   * from another MQ pane keeps its descriptor; a file is put as text (MQSTR,
+   * UTF-8) or as bytes (no format) by the same rule F5 uses everywhere — the
+   * transfer dialog's mode, and the binary extensions for `auto`.
+   */
+  async writeFrom(
+    loc: PaneLocation, name: string, source: Readable, options: TransferOptions, signal: AbortSignal,
+  ): Promise<void> {
+    const queue = parseLocation(loc).queue;
+    if (!queue) {
+      source.destroy();
+      throw new UserFacingError(
+        'Messages go onto a queue, not onto the list of queues.',
+        'Open the queue with Enter first. A whole queue copied here goes into the queue of the same name.',
+      );
+    }
+    const body = await collect(source, signal);
+    const descriptor = descriptorOf(source) ?? (
+      resolveMode(options, name, this.settings.binaryExtensions()) === 'binary'
+        ? { format: '', ccsid: UTF8, encoding: NATIVE_ENCODING }
+        : { format: 'MQSTR', ccsid: UTF8, encoding: NATIVE_ENCODING }
+    );
+    await this.connections.run(loc.profile, (c) => c.put(queue, body, descriptor), signal, { retry: false });
   }
 
+  /**
+   * Where a whole queue copied onto the queue list goes: the queue of the same
+   * name, which has to be there already — mc defines no queues. Any queue that
+   * takes puts will do, a remote one included.
+   */
+  async folder(loc: PaneLocation, name: string): Promise<{ location: PaneLocation; created: boolean }> {
+    const where = parseLocation(loc);
+    const target = where.queue ? undefined : name;
+    const found = target === undefined ? [] : await this.connections.run(
+      loc.profile, (c) => c.inquireQueues(target, new AbortController().signal),
+    );
+    const queue = found.find((q) => q.name === target);
+    if (!queue || queue.type === PCF.MQQT_MODEL) {
+      const qmgr = (await this.connections.info(loc.profile)).name;
+      throw new UserFacingError(where.queue
+        ? 'A queue cannot go inside another queue.'
+        : `${qmgr} has no queue called ${name}; mc does not define queues.`);
+    }
+    return { location: { ...loc, path: toPath({ ...where, queue: queue.name }) }, created: false };
+  }
+
+  /** Nothing on a queue has a name to clash with: every put is a new message. */
   async exists(): Promise<boolean> {
     return false;
   }
 
-  async remove(): Promise<void> {
-    throw readOnly();
+  /**
+   * F8: the messages, got off the queue. One already gone — got by an
+   * application since the list was made — is not a failure: that is where it
+   * was going anyway. Queues themselves are not deleted here.
+   */
+  async remove(loc: PaneLocation, entries: Entry[]): Promise<void> {
+    const refs = entries.map((entry) => entry.ref as MqRef);
+    const queue = parseLocation(loc).queue;
+    if (!queue || refs.some((ref) => ref.kind !== 'message')) {
+      throw new UserFacingError(
+        'mc does not delete queues.',
+        'To empty one, open it, mark its messages with * and press F8.',
+      );
+    }
+    const messages = refs.map((ref) => (ref as Extract<MqRef, { kind: 'message' }>).message.md);
+    await this.connections.run(
+      loc.profile, (c) => c.take(queue, messages, new AbortController().signal), undefined, { retry: false },
+    );
   }
 
   async rename(): Promise<void> {
-    throw readOnly();
+    throw new UserFacingError('Messages and queues have no names to change.');
   }
 
   async create(): Promise<string> {
-    throw readOnly();
+    throw new UserFacingError(
+      'mc does not define queues, nor make messages from nothing.',
+      'To put a message, copy a file onto the queue with F5.',
+    );
   }
 }
 
-function readOnly(): UserFacingError {
-  return new UserFacingError(
-    'The MQ panes only browse, so far.',
-    'Messages can be looked at (F3, Shift+F3) and copied out (F5); putting, moving and deleting them is still to come.',
-  );
+const UTF8 = 1208;
+
+/** The largest message MQ takes at all; a longer file is refused before it is read whole. */
+const MAX_MESSAGE = 100 * 1024 * 1024;
+
+/** All of a stream, as one buffer: a message is put in one go. */
+async function collect(source: Readable, signal: AbortSignal): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let length = 0;
+  for await (const chunk of source) {
+    signal.throwIfAborted();
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
+    length += buffer.length;
+    if (length > MAX_MESSAGE) {
+      source.destroy();
+      throw new UserFacingError('That is longer than any MQ message can be: 100 MB at most.');
+    }
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks, length);
 }
 
 /**
