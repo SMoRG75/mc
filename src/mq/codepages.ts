@@ -56,6 +56,7 @@ const WEB_LABELS: Record<number, string> = {
   1200: 'utf-16',
   1202: 'utf-16',
   1208: 'utf-8',
+  13488: 'utf-16',
   1250: 'windows-1250',
   1251: 'windows-1251',
   1252: 'windows-1252',

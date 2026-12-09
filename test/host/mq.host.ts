@@ -27,8 +27,10 @@ const TEXT = 'Hello from the mc host test — æøå\nsecond line';
 const EBCDIC = Buffer.from([0xc8, 0x85, 0x93, 0x93, 0x96]); // Hello, IBM-500
 const BINARY = Buffer.from([0x00, 0x01, 0x02, 0xff, 0x41, 0x42, 0x43, 0x00]);
 
-/** A connection of the test's own, for what the pane cannot do yet: put and get. */
-async function withQueue(openOptions: number, use: (mod: typeof Mq, q: Mq.MQObject) => void): Promise<void> {
+/** A connection of the test's own, to set things up as an application would. */
+async function withQueue(
+  openOptions: number, use: (mod: typeof Mq, q: Mq.MQObject, hConn: Mq.MQQueueManager) => void, queue = QUEUE,
+): Promise<void> {
   const mod = mqi();
   const { MQC } = mod;
   const { name, args } = await sessions.profileArgs('mq', PROFILE);
@@ -50,12 +52,13 @@ async function withQueue(openOptions: number, use: (mod: typeof Mq, q: Mq.MQObje
   });
   try {
     const od = new mod.MQOD();
-    od.ObjectName = QUEUE;
+    od.ObjectName = queue;
+    if (!queue) od.ObjectType = MQC.MQOT_Q_MGR;
     const q = await new Promise<Mq.MQObject>((resolve, reject) => {
       mod.Open(hConn, od, openOptions, (err, h) => (err ? reject(err) : resolve(h)));
     });
     try {
-      use(mod, q);
+      use(mod, q, hConn);
     } finally {
       await new Promise<void>((resolve) => { mod.Close(q, 0, () => resolve()); });
     }
@@ -81,19 +84,35 @@ before(async () => {
   });
 });
 
+/** Gets every message with the test's CorrelId off `queue`. */
+function sweep(mod: typeof Mq, q: Mq.MQObject): void {
+  for (;;) {
+    const md = new mod.MQMD();
+    md.CorrelId = correlId;
+    const gmo = new mod.MQGMO();
+    gmo.Options = mod.MQC.MQGMO_NO_WAIT | mod.MQC.MQGMO_NO_SYNCPOINT | mod.MQC.MQGMO_ACCEPT_TRUNCATED_MSG;
+    gmo.MatchOptions = mod.MQC.MQMO_MATCH_CORREL_ID;
+    let rc = 0;
+    mod.GetSync(q, md, gmo, Buffer.alloc(1024), (err) => { rc = err ? err.mqrc : 0; });
+    if (rc !== 0 && rc !== 2079) break;
+  }
+}
+
+/** The queue manager's dead-letter queue, or empty when it has none. */
+async function deadLetterQueue(): Promise<string> {
+  let name = '';
+  await withQueue(mqi().MQC.MQOO_INQUIRE, (mod, q) => {
+    mod.Inq(q, [new mod.MQAttr(mod.MQC.MQCA_DEAD_LETTER_Q_NAME)], (err, attrs) => {
+      if (!err) name = String(attrs[0]?.value ?? '').trim();
+    });
+  }, '');
+  return name;
+}
+
 after(async () => {
-  await withQueue(mqi().MQC.MQOO_INPUT_SHARED, (mod, q) => {
-    for (;;) {
-      const md = new mod.MQMD();
-      md.CorrelId = correlId;
-      const gmo = new mod.MQGMO();
-      gmo.Options = mod.MQC.MQGMO_NO_WAIT | mod.MQC.MQGMO_NO_SYNCPOINT | mod.MQC.MQGMO_ACCEPT_TRUNCATED_MSG;
-      gmo.MatchOptions = mod.MQC.MQMO_MATCH_CORREL_ID;
-      let rc = 0;
-      mod.GetSync(q, md, gmo, Buffer.alloc(1024), (err) => { rc = err ? err.mqrc : 0; });
-      if (rc !== 0 && rc !== 2079) break;
-    }
-  });
+  await withQueue(mqi().MQC.MQOO_INPUT_SHARED, sweep);
+  const dlq = await deadLetterQueue();
+  if (dlq) await withQueue(mqi().MQC.MQOO_INPUT_SHARED, sweep, dlq);
   await connections.closeAll();
 });
 
@@ -200,4 +219,61 @@ test('a message copied from one MQ pane to another keeps its descriptor', async 
   assert.equal(md.ccsid, 500);
   assert.ok(!md.msgId.equals((ebcdic.ref as { message: { md: { msgId: Buffer } } }).message.md.msgId), 'with a MsgId of its own');
   assert.deepEqual(await mq.read(at, copy, options({ mode: 'binary' }), signal()), EBCDIC);
+});
+
+test('a dead letter shows why it died and its properties, and goes back onto a queue without its header', async (t) => {
+  const dlq = await deadLetterQueue();
+  if (!dlq) {
+    t.skip('the queue manager has no dead-letter queue');
+    return;
+  }
+  // A genuine dead letter: a message with a property, asking for a confirm-on-
+  // arrival report with its full data to a reply queue that is not there.
+  // Getting it makes the queue manager send the report, which can only go to
+  // the dead-letter queue — with a DLH the queue manager wrote itself.
+  await withQueue(mqi().MQC.MQOO_OUTPUT | mqi().MQC.MQOO_INPUT_SHARED, (mod, q, hConn) => {
+    const { MQC } = mod;
+    let handle: Mq.HMSG | undefined;
+    mod.CrtMh(hConn, new mod.MQCMHO(), (err, mh) => { if (!err) handle = mh; });
+    mod.SetMp(hConn, handle!, new mod.MQSMPO(), 'Color', new mod.MQPD(), 'red');
+    const md = new mod.MQMD();
+    md.Format = MQC.MQFMT_STRING;
+    md.CodedCharSetId = 1208;
+    md.CorrelId = correlId;
+    md.Report = MQC.MQRO_COA_WITH_FULL_DATA | MQC.MQRO_PASS_CORREL_ID;
+    md.ReplyToQ = 'MC.HOST.TEST.NO.SUCH.REPLY';
+    const pmo = new mod.MQPMO();
+    pmo.Options = MQC.MQPMO_NO_SYNCPOINT;
+    pmo.OriginalMsgHandle = handle!;
+    mod.PutSync(q, md, pmo, 'dead letter from the mc host test');
+    const got = new mod.MQMD();
+    got.MsgId = md.MsgId;
+    const gmo = new mod.MQGMO();
+    gmo.Options = MQC.MQGMO_NO_WAIT | MQC.MQGMO_NO_SYNCPOINT | MQC.MQGMO_ACCEPT_TRUNCATED_MSG;
+    gmo.MatchOptions = MQC.MQMO_MATCH_MSG_ID;
+    mod.GetSync(q, got, gmo, Buffer.alloc(1024), () => undefined);
+  });
+
+  const atDlq: PaneLocation = { ...top, path: `queue=${dlq}` };
+  const dead = (await mq.list(atDlq, signal())).entries.find((e) =>
+    (e.ref as { message: { md: { correlId: Buffer } } }).message.md.correlId.equals(correlId));
+  assert.ok(dead, `the report is on ${dlq}`);
+  assert.equal(dead.dto.cells.format, 'DLH › RFH2 › MQSTR');
+  assert.match(dead.dto.cells.data ?? '', /^UNKNOWN_OBJECT_NAME → MC\.HOST\.TEST\.NO\.SUCH\.REPLY: dead letter/);
+  const page = String(await mq.read(atDlq, dead, options({ mode: 'auto' }), signal()));
+  assert.match(page, /^Reason\s+MQRC_UNKNOWN_OBJECT_NAME \(2085\)$/m);
+  assert.match(page, /^  usr\.Color  red$/m);
+
+  // F6 onto the test's queue, as the transfer queue does it: the header comes
+  // off, the properties and the text stay.
+  const { at } = await ours();
+  const pipe = new PassThrough();
+  await Promise.all([
+    mq.readTo(atDlq, dead, options(), pipe, signal()),
+    mq.writeFrom(at, 'replay', pipe, options({ mode: 'auto' }), signal()),
+  ]);
+  await mq.remove(atDlq, [dead]);
+  const replayed = (await ours()).entries.find((e) => e.dto.cells.format === 'RFH2 › MQSTR');
+  assert.ok(replayed, 'it is back on a queue, as RFH2 › MQSTR');
+  assert.match(String(await mq.read(at, replayed, options({ mode: 'auto' }), signal())), /^  usr\.Color  red$/m);
 });

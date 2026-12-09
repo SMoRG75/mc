@@ -409,7 +409,7 @@ export class MqConnection {
         const md = new mq.MQMD();
         const gmo = new mq.MQGMO();
         gmo.Options = (messages.length === 0 ? MQC.MQGMO_BROWSE_FIRST : MQC.MQGMO_BROWSE_NEXT)
-          | MQC.MQGMO_NO_WAIT | MQC.MQGMO_ACCEPT_TRUNCATED_MSG | MQC.MQGMO_FAIL_IF_QUIESCING;
+          | MQC.MQGMO_NO_WAIT | MQC.MQGMO_ACCEPT_TRUNCATED_MSG | MQC.MQGMO_FAIL_IF_QUIESCING | PROPERTIES;
         const { rc, length } = getSync(mq, handle, md, gmo, buffer);
         if (rc === 2033) return { messages, more: false };
         if (rc !== 0 && rc !== 2079) throw Object.assign(new Error(`MQGET ${rc}`), { mqrc: rc, verb: 'GET' });
@@ -514,7 +514,7 @@ export class MqConnection {
         md.MsgId = msgId;
         md.CorrelId = correlId;
         const gmo = new mq.MQGMO();
-        gmo.Options = MQC.MQGMO_BROWSE_FIRST | MQC.MQGMO_NO_WAIT | MQC.MQGMO_FAIL_IF_QUIESCING;
+        gmo.Options = MQC.MQGMO_BROWSE_FIRST | MQC.MQGMO_NO_WAIT | MQC.MQGMO_FAIL_IF_QUIESCING | PROPERTIES;
         gmo.MatchOptions = MQC.MQMO_MATCH_MSG_ID | MQC.MQMO_MATCH_CORREL_ID;
         const { rc, length } = getSync(mq, handle, md, gmo, buffer);
         // It grew? Then it is another message with the same ids; read that one whole.
@@ -533,6 +533,12 @@ export class MqConnection {
 
 /** What a put sets in the MQMD: the descriptor of a message being copied, or a file's. */
 export interface PutDescriptor {
+  /**
+   * A dead-letter header at the front of the body, to be taken off before the
+   * put: its length, and the format, CCSID and encoding of what it covers,
+   * which the put uses instead. See `MqProvider.writeFrom`.
+   */
+  deadLetter?: { length: number; format: string; ccsid: number; encoding: number };
   format: string;
   ccsid: number;
   encoding: number;
@@ -545,6 +551,26 @@ export interface PutDescriptor {
   replyToQMgr?: string;
   msgType?: number;
   feedback?: number;
+}
+
+/**
+ * MQGMO_PROPERTIES_FORCE_MQRFH2: a message's properties come back in an RFH2
+ * at the front of the body, whatever the queue's PROPCTL says. Otherwise a
+ * property set with MQSETMP is shown to an application with no message handle
+ * — which is what browsing here is — only if the queue manager thinks it looks
+ * like JMS, and the rest are quietly left out. A put of the same bytes makes
+ * them properties again.
+ */
+const PROPERTIES = 0x02000000;
+
+/**
+ * The name of an MQRC_ or MQFB_ value — a dead letter's reason is either —
+ * from `ibmmq`'s tables, once it has been loaded; undefined before that, or
+ * for a value it has no name for.
+ */
+export function reasonName(reason: number): string | undefined {
+  if (!loaded) return undefined;
+  return loaded.Lookup(reason >= 2000 ? 'MQRC' : 'MQFB', reason) || undefined;
 }
 
 /** MQGET with no wait, its reason code returned rather than thrown: 2033 and 2079 are answers here. */

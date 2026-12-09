@@ -3,12 +3,12 @@ import type { Capabilities, ColumnDef, FilterDto, PaneLocation, TransferOptions 
 import type { Entry, Listing, ListOptions, PaneProvider, SourceItem } from '../core/provider';
 import { UserFacingError } from '../core/errors';
 import { resolveMode } from '../core/text';
-import type { MqConnections } from '../mq/client';
+import { reasonName, type MqConnections, type PutDescriptor } from '../mq/client';
 import { attachDescriptor, descriptorOf } from '../mq/envelope';
 import { NATIVE_ENCODING, PCF } from '../mq/pcf';
-import { hex, preview, putTimestamp, renderMessage, type BrowsedMessage } from '../mq/message';
+import { formatOf, hex, parse, preview, putTimestamp, renderMessage, type BrowsedMessage } from '../mq/message';
 import {
-  browsable, inquiryName, isSystemQueue, matches, queueTypeName, renderQueue, type QueueInfo,
+  browsable, inquiryName, isHidden, matches, queueTypeName, renderQueue, type QueueInfo,
 } from '../mq/queues';
 
 type MqRef =
@@ -27,15 +27,19 @@ const QUEUE_COLUMNS: ColumnDef[] = [
 const MESSAGE_COLUMNS: ColumnDef[] = [
   { id: 'name', title: '#', width: 7, align: 'right' },
   { id: 'put', title: 'Put (UTC)', width: 20 },
-  { id: 'format', title: 'Format', width: 9 },
+  { id: 'format', title: 'Format', width: 14 },
   { id: 'length', title: 'Length', width: 9, align: 'right' },
   { id: 'user', title: 'User', width: 9 },
   { id: 'appl', title: 'Application', width: 16 },
   { id: 'data', title: 'Data', width: 40 },
 ];
 
-/** Bytes read of each message for the listing: enough for the Data column to tell text from binary. */
-const HEAD_BYTES = 512;
+/**
+ * Bytes read of each message for the listing: enough for the Data column to
+ * tell text from binary after a dead-letter header and an RFH2 of the usual
+ * size, which come first.
+ */
+const HEAD_BYTES = 2048;
 
 const PLATFORMS: Record<number, string> = {
   1: 'z/OS', 3: 'UNIX', 4: 'IBM i', 11: 'Windows', 13: 'NonStop', 28: 'Appliance',
@@ -94,10 +98,10 @@ export class MqProvider implements PaneProvider {
     const showSystem = where.system || pattern.toUpperCase().startsWith('SYSTEM');
     const shown = queues
       .filter((q) => matches(q.name, pattern))
-      .filter((q) => showSystem || !isSystemQueue(q.name))
+      .filter((q) => showSystem || !isHidden(q))
       .filter((q) => q.name !== own)
       .sort((a, b) => a.name.localeCompare(b.name));
-    const hidden = queues.filter((q) => !showSystem && isSystemQueue(q.name) && matches(q.name, pattern)).length;
+    const hidden = queues.filter((q) => !showSystem && isHidden(q) && q.name !== own && matches(q.name, pattern)).length;
 
     const entries: Entry<MqRef>[] = shown.map((queue) => ({
       ref: { kind: 'queue', queue },
@@ -121,11 +125,11 @@ export class MqProvider implements PaneProvider {
     }));
 
     return {
-      title: `${qmgr} · queues=${pattern}${showSystem ? ' · with SYSTEM.*' : ''}`,
+      title: `${qmgr} · queues=${pattern}${showSystem ? ' · with SYSTEM.* and temporary' : ''}`,
       columns: QUEUE_COLUMNS,
       entries,
       status: `${shown.length} queue${shown.length === 1 ? '' : 's'}`
-        + `${hidden ? ` · ${hidden} SYSTEM.* hidden` : ''}`
+        + `${hidden ? ` · ${hidden} SYSTEM.* and temporary hidden` : ''}`
         + ` · ${PLATFORMS[platform] ?? `platform ${platform}`} · CMDLEVEL ${commandLevel}`,
       truncated: false,
       filter: filterDto({ ...where, queues: pattern }),
@@ -157,11 +161,11 @@ export class MqProvider implements PaneProvider {
           cells: {
             name: String(message.position),
             put: putTimestamp(message.md),
-            format: message.md.format.trim(),
+            format: formatOf(message),
             length: message.length.toLocaleString('en-US'),
             user: message.md.userId.trim(),
             appl: message.md.putApplName.trim(),
-            data: preview(message),
+            data: preview(message, 80, reasonName),
           },
         },
       };
@@ -239,7 +243,7 @@ export class MqProvider implements PaneProvider {
     }
     const { body, qmgr } = await this.body(loc, ref, signal);
     if (options.mode === 'binary') return body;
-    return Buffer.from(renderMessage({ qmgr, queue: ref.queue }, ref.message, body), 'utf8');
+    return Buffer.from(renderMessage({ qmgr, queue: ref.queue }, ref.message, body, reasonName), 'utf8');
   }
 
   /**
@@ -253,13 +257,16 @@ export class MqProvider implements PaneProvider {
     let data: Buffer;
     if (ref.kind === 'message') {
       const { md } = ref.message;
-      attachDescriptor(sink, {
+      data = (await this.body(loc, ref, signal)).body;
+      const [first] = parse(ref.message, data).headers;
+      const descriptor: PutDescriptor = {
         format: md.format, ccsid: md.ccsid, encoding: md.encoding,
         persistence: md.persistence, priority: md.priority, expiry: md.expiry,
         correlId: md.correlId, replyToQ: md.replyToQ, replyToQMgr: md.replyToQMgr,
         msgType: md.msgType, feedback: md.feedback,
-      });
-      data = (await this.body(loc, ref, signal)).body;
+      };
+      if (first?.kind === 'dlh') descriptor.deadLetter = { length: first.length, ...first.next };
+      attachDescriptor(sink, descriptor);
     } else {
       data = await this.read(loc, entry, options, signal);
     }
@@ -308,13 +315,23 @@ export class MqProvider implements PaneProvider {
         'Open the queue with Enter first. A whole queue copied here goes into the queue of the same name.',
       );
     }
-    const body = await collect(source, signal);
-    const descriptor = descriptorOf(source) ?? (
+    let body = await collect(source, signal);
+    let descriptor = descriptorOf(source) ?? (
       resolveMode(options, name, this.settings.binaryExtensions()) === 'binary'
         ? { format: '', ccsid: UTF8, encoding: NATIVE_ENCODING }
         : { format: 'MQSTR', ccsid: UTF8, encoding: NATIVE_ENCODING }
     );
-    await this.connections.run(loc.profile, (c) => c.put(queue, body, descriptor), signal, { retry: false });
+    // A dead letter goes onto a queue as the message it was before it died:
+    // without the header, in the format, CCSID and encoding the header kept —
+    // which is what a dead-letter handler does when it retries one. On disk
+    // it keeps the header, which is part of what it is there.
+    const dead = descriptor.deadLetter;
+    if (dead) {
+      body = body.subarray(dead.length);
+      descriptor = { ...descriptor, format: dead.format, ccsid: dead.ccsid, encoding: dead.encoding, deadLetter: undefined };
+    }
+    const put = descriptor;
+    await this.connections.run(loc.profile, (c) => c.put(queue, body, put), signal, { retry: false });
   }
 
   /**
@@ -462,7 +479,7 @@ function filterDto(where: MqPath): FilterDto {
       },
       {
         id: 'system',
-        label: 'SYSTEM.* queues',
+        label: 'SYSTEM.* and temporary queues',
         value: where.system ? 'show' : 'hide',
         choices: [
           { value: 'hide', label: 'Hide them' },

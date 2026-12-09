@@ -101,7 +101,18 @@ test('ebcdicToText falls back to the record length, and trims the padding', () =
 
 test('ebcdicToText refuses bytes that are already text', () => {
   const ascii = new TextEncoder().encode('# z/OSMF properties file, stored as it reads');
-  assert.throws(() => ebcdicToText(ascii, 'IBM-037', 80), UserFacingError);
+  assert.throws(() => ebcdicToText(ascii, 'IBM-037', 80), /already text/);
+});
+
+test('ebcdicToText does not send binary with ASCII in it back to F3 as text', () => {
+  // An MQ dead letter saved with its headers: ASCII eye-catchers and names,
+  // binary integers in between. Not EBCDIC, and not text either.
+  const dlh = new Uint8Array([
+    ...new TextEncoder().encode('DLH '), 0, 0, 0, 1, 0, 0, 0x08, 0x35,
+    ...new TextEncoder().encode('NO.SUCH.REPLY order 42 for the dead-letter test'),
+  ]);
+  assert.throws(() => ebcdicToText(dlh, 'IBM-037', 80), (err: unknown) =>
+    err instanceof UserFacingError && /binary data/.test(err.message) && !/already text/.test(err.message));
 });
 
 test('control characters are shown as dots, but a tab is left alone', () => {

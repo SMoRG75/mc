@@ -146,6 +146,19 @@ export function ebcdicToText(
   bytes: Uint8Array, codepage: string, recordLength: number,
 ): string {
   const table = tableFor(codepage);
+  if (looksLikeText(bytes) && bytes.includes(0)) {
+    // ASCII with x'00' in between is binary data with text in it — an MQ
+    // message saved with its headers, say — so F3 has no text view of it either.
+    throw new UserFacingError(
+      'These bytes are not EBCDIC — they are binary data with ASCII text in it.',
+      'Nothing here is above x\'7F\' and a fifth of it is ASCII letters, so there is '
+      + `no EBCDIC left to decode; reading it as ${codepage} would only produce `
+      + 'convincing-looking nonsense.\n\n'
+      + "The x'00' bytes between the letters make it binary, so a text view cannot show "
+      + 'it either. F3 opens it the way VS Code opens any binary file: with Open Anyway, '
+      + 'or in a hex editor if one is installed.',
+    );
+  }
   if (looksLikeText(bytes)) {
     throw new UserFacingError(
       'These bytes are not EBCDIC — they are already text.',

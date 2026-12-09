@@ -17,6 +17,8 @@ export interface QueueInfo {
   putInhibited: boolean;
   /** Local queues only: a transmission queue carries messages for elsewhere. */
   transmission: boolean;
+  /** A temporary dynamic queue: some program's reply queue, gone when it disconnects. */
+  temporary: boolean;
   /** An alias's target. */
   base?: string;
   /** A remote queue's definition: which queue, where, and over what. */
@@ -62,6 +64,7 @@ export function queueFromPcf(params: Map<number, PcfValue>): QueueInfo | undefin
     getInhibited: num(params.get(PCF.MQIA_INHIBIT_GET)) === PCF.MQQA_GET_INHIBITED,
     putInhibited: num(params.get(PCF.MQIA_INHIBIT_PUT)) === PCF.MQQA_PUT_INHIBITED,
     transmission: num(params.get(PCF.MQIA_USAGE)) === PCF.MQUS_TRANSMISSION,
+    temporary: num(params.get(PCF.MQIA_DEFINITION_TYPE)) === PCF.MQQDT_TEMPORARY_DYNAMIC,
     base: str(params.get(PCF.MQCA_BASE_OBJECT_NAME)) || undefined,
     remoteQueue: str(params.get(PCF.MQCA_REMOTE_Q_NAME)) || undefined,
     remoteQmgr: str(params.get(PCF.MQCA_REMOTE_Q_MGR_NAME)) || undefined,
@@ -74,7 +77,7 @@ export const QUEUE_ATTRS = [
   PCF.MQCA_Q_NAME, PCF.MQIA_Q_TYPE, PCF.MQCA_Q_DESC,
   PCF.MQIA_CURRENT_Q_DEPTH, PCF.MQIA_MAX_Q_DEPTH,
   PCF.MQIA_OPEN_INPUT_COUNT, PCF.MQIA_OPEN_OUTPUT_COUNT,
-  PCF.MQIA_INHIBIT_GET, PCF.MQIA_INHIBIT_PUT, PCF.MQIA_USAGE,
+  PCF.MQIA_INHIBIT_GET, PCF.MQIA_INHIBIT_PUT, PCF.MQIA_USAGE, PCF.MQIA_DEFINITION_TYPE,
   PCF.MQCA_BASE_OBJECT_NAME, PCF.MQCA_REMOTE_Q_NAME, PCF.MQCA_REMOTE_Q_MGR_NAME, PCF.MQCA_XMIT_Q_NAME,
 ];
 
@@ -111,6 +114,15 @@ function escape(text: string): string {
 /** SYSTEM.* is the queue manager's own business, and hidden unless asked for. */
 export function isSystemQueue(name: string): boolean {
   return name.startsWith('SYSTEM.');
+}
+
+/**
+ * What the list leaves out unless asked for: the queue manager's own queues,
+ * and the temporary reply queues programs make and drop — mc's own panes
+ * among them, one per connection for their PCF inquiries.
+ */
+export function isHidden(queue: QueueInfo): boolean {
+  return isSystemQueue(queue.name) || queue.temporary;
 }
 
 /** What F3 on a queue shows: its attributes, one to a line. */

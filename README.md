@@ -96,13 +96,26 @@ when the MQMD says `MQSTR` in a CCSID mc can read and in hex otherwise;
 `Shift+F3` shows the body decoded as EBCDIC. `F3` on a queue shows its
 attributes.
 
+Headers at the front of a body are read and shown for what they are: a
+dead-letter header (MQDLH) with the reason the message died, spelled out, and
+the queue it was going to; an MQRFH2 with its folders as properties —
+`usr.Color  red`, `jms.Dst  queue:///APP.Q`. The Format column shows the
+chain, `DLH › RFH2 › MQSTR`; on a dead-letter queue the Data column starts
+with the reason and the destination. Properties are browsed as an RFH2
+whatever the queue's PROPCTL says, so none are left out. `SYSTEM.*` and
+temporary dynamic queues — programs' reply queues, mc's own among them — stay
+out of the list until `Ctrl+F` asks for them.
+
 `F5` copies messages out as files, byte for byte, and files onto an open
 queue as messages: text as `MQSTR` in UTF-8, bytes with no format, by the same
 mode and binary extensions as any other copy. Between two MQ panes a message
 keeps its format, CCSID, encoding, persistence, priority, expiry, CorrelId and
 reply-to, and gets a new MsgId, as every put does; the context (who put it,
 when) is the user's own. Puts go one at a time, so several arrive in the order
-they were marked. `F6` moves: a copy, then the original got off. `F8` gets
+they were marked. `F6` moves: a copy, then the original got off. A dead letter
+copied or moved onto a queue goes on without its dead-letter header, in the
+format, CCSID and encoding the header kept — as a dead-letter handler retries
+one; copied out to a file, it keeps the header. `F8` gets
 the marked messages off the queue. A whole queue copied onto the queue list
 goes into the queue of the same name there, which has to exist: mc defines,
 deletes and empties no queues itself, and a message cannot be edited where it

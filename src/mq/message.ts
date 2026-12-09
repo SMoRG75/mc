@@ -4,7 +4,16 @@
  * MQMD into plain data — so that all of it can be tested without an MQ client.
  */
 import { decodeCcsid, ebcdicPage } from './codepages';
+import {
+  folderProperties, formatChain, parseHeaders, type DeadLetterHeader, type ParsedMessage, type Rfh2Header, type Shape,
+} from './headers';
 import { PCF } from './pcf';
+
+/**
+ * The name of an MQRC_ or MQFB_ value, when one is known — from `ibmmq`'s
+ * tables, which the provider passes in; this file does not load `ibmmq`.
+ */
+export type ReasonNames = (reason: number) => string | undefined;
 
 /** The MQMD fields the pane and the view show, copied out of `ibmmq`'s MQMD. */
 export interface MessageDescriptor {
@@ -62,24 +71,50 @@ export function littleEndian(encoding: number): boolean {
 }
 
 /**
- * The body as text, when its MQMD says it is text and its CCSID is one this
- * can read. Undefined for anything else, which is then shown in hex.
+ * The payload as text, when what describes it says it is text and its CCSID
+ * is one this can read. Undefined for anything else, which is shown in hex.
  */
-export function bodyText(body: Uint8Array, md: MessageDescriptor): string | undefined {
-  if (md.format.trim() !== MQFMT_STRING) return undefined;
-  return decodeCcsid(body, md.ccsid, littleEndian(md.encoding));
+export function bodyText(body: Uint8Array, shape: Shape): string | undefined {
+  if (shape.format.trim() !== MQFMT_STRING) return undefined;
+  return decodeCcsid(body, shape.ccsid, littleEndian(shape.encoding));
+}
+
+/** The headers a message starts with, and where its payload begins. */
+export function parse(message: { md: MessageDescriptor }, data: Buffer): ParsedMessage {
+  const { md } = message;
+  return parseHeaders(data, { format: md.format, ccsid: md.ccsid, encoding: md.encoding });
+}
+
+/** What the Format column says: the chain of headers and the payload's format. */
+export function formatOf(message: BrowsedMessage): string {
+  return formatChain(parse(message, message.head));
+}
+
+/** `MQRC_Q_FULL (2053)`, or the number alone. */
+export function reasonText(reason: number, names?: ReasonNames): string {
+  const name = names?.(reason);
+  return name ? `${name} (${reason})` : String(reason);
 }
 
 /**
  * The first characters of a message, for the pane's Data column: as text where
  * it can be read as text, control characters as dots, and the hex of the first
- * bytes otherwise.
+ * bytes otherwise — of the payload, after any headers. A dead letter starts
+ * with why it died and where it was going, which is what a dead-letter queue
+ * is looked at for.
  */
-export function preview(message: BrowsedMessage, width = 80): string {
-  const text = bodyText(message.head, message.md)
-    ?? (looksPrintable(message.head, message.md.ccsid) ? decodeCcsid(message.head, message.md.ccsid) : undefined);
-  if (text !== undefined) return dots(text).slice(0, width);
-  return `x'${hex(message.head.subarray(0, Math.floor(width / 2)))}'`;
+export function preview(message: BrowsedMessage, width = 80, names?: ReasonNames): string {
+  const parsed = parse(message, message.head);
+  const payload = message.head.subarray(parsed.payload.offset);
+  const dead = parsed.headers.find((h): h is DeadLetterHeader => h.kind === 'dlh');
+  const prefix = dead
+    ? `${(names?.(dead.reason) ?? String(dead.reason)).replace(/^MQ(RC|FB)_/, '')} → ${dead.destQueue}: `
+    : '';
+  const ccsid = parsed.payload.ccsid;
+  const text = bodyText(payload, parsed.payload)
+    ?? (looksPrintable(payload, ccsid) ? decodeCcsid(payload, ccsid) : undefined);
+  if (text !== undefined) return (prefix + dots(text)).slice(0, width);
+  return `${prefix}x'${hex(payload.subarray(0, Math.floor(width / 2)))}'`;
 }
 
 /** Mostly letters, digits and punctuation in the page its CCSID names. */
@@ -136,7 +171,9 @@ function pairs(rows: [string, string][]): string[] {
  * What F3 shows: the descriptor, then the body — as text when the MQMD says it
  * is text in a CCSID that can be read, in hex otherwise.
  */
-export function renderMessage(where: { qmgr: string; queue: string }, message: BrowsedMessage, body: Buffer): string {
+export function renderMessage(
+  where: { qmgr: string; queue: string }, message: BrowsedMessage, body: Buffer, names?: ReasonNames,
+): string {
   const { md } = message;
   const reply = md.replyToQ.trim()
     ? `${md.replyToQ.trim()}${md.replyToQMgr.trim() ? ` at ${md.replyToQMgr.trim()}` : ''}`
@@ -160,19 +197,73 @@ export function renderMessage(where: { qmgr: string; queue: string }, message: B
     ['Backout count', String(md.backoutCount)],
   ];
   if (reply) rows.push(['Reply to', reply]);
-  if (md.feedback) rows.push(['Feedback', String(md.feedback)]);
+  if (md.feedback) rows.push(['Feedback', reasonText(md.feedback, names)]);
 
-  const text = bodyText(body, md);
+  const parsed = parse(message, body);
+  const payload = body.subarray(parsed.payload.offset);
+  const text = bodyText(payload, parsed.payload);
   const truncated = body.length < message.length
     ? [`(the first ${body.length.toLocaleString('en-US')} of ${message.length.toLocaleString('en-US')} bytes)`]
     : [];
+  const described = parsed.headers.length > 0
+    ? ` — ${parsed.payload.format.trim() || 'no format'}, CCSID ${parsed.payload.ccsid}`
+    : '';
   return [
     ...pairs(rows),
+    ...parsed.headers.flatMap((header) => ['', ...renderHeader(header, names)]),
+    ...(parsed.problem ? ['', parsed.problem] : []),
     '',
-    `${'─'.repeat(20)} ${text === undefined ? 'Body, in hex' : 'Body'} ${'─'.repeat(20)}`,
+    `${'─'.repeat(20)} ${text === undefined ? 'Body, in hex' : 'Body'}${described} ${'─'.repeat(20)}`,
     ...truncated,
     // Control characters as dots, as ISPF browse shows them; line breaks and tabs stay.
     // eslint-disable-next-line no-control-regex
-    ...(text === undefined ? hexDump(body, md.ccsid) : [text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '.')]),
+    ...(text === undefined ? hexDump(payload, parsed.payload.ccsid) : [text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '.')]),
   ].join('\n');
+}
+
+function section(title: string): string {
+  return `${'─'.repeat(20)} ${title} ${'─'.repeat(20)}`;
+}
+
+function renderHeader(header: DeadLetterHeader | Rfh2Header, names?: ReasonNames): string[] {
+  const next = (shape: Shape): [string, string][] => [
+    ['Format', shape.format.trim() || '(none)'],
+    ['CCSID', String(shape.ccsid)],
+    ['Encoding', `${shape.encoding} (integers ${littleEndian(shape.encoding) ? 'little' : 'big'}-endian)`],
+  ];
+  if (header.kind === 'dlh') {
+    const put = putTimestamp({ putDate: header.putDate, putTime: header.putTime } as MessageDescriptor);
+    return [
+      section('Dead-letter header (MQDLH)'),
+      ...pairs([
+        ['Reason', reasonText(header.reason, names)],
+        ['Was going to', `${header.destQueue}${header.destQmgr ? ` at ${header.destQmgr}` : ''}`],
+        ['Put here by', [header.putApplName && `'${header.putApplName}'`,
+          APPL_TYPE[header.putApplType] && `(${APPL_TYPE[header.putApplType]})`].filter(Boolean).join(' ') || '(unknown)'],
+        ['Put here', put ? `${put} UTC` : '(unknown)'],
+        ...next(header.next),
+      ]),
+    ];
+  }
+  const lines = [
+    section('Properties (MQRFH2)'),
+    ...pairs([
+      ...next(header.next),
+      ['Folders in CCSID', String(header.nameValueCcsid)],
+      ...(header.flags ? [['Flags', String(header.flags)] as [string, string]] : []),
+    ]),
+  ];
+  for (const xml of header.folders) {
+    const properties = folderProperties(xml);
+    if (!properties || properties.length === 0) {
+      lines.push(`  ${xml}`);
+      continue;
+    }
+    const width = Math.max(...properties.map((p) => p.name.length));
+    for (const p of properties) {
+      const value = p.nil ? '(null)' : p.value;
+      lines.push(`  ${p.name.padEnd(width)}  ${value}${p.type ? `  (${p.type})` : ''}`);
+    }
+  }
+  return lines;
 }

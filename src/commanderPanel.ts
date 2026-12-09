@@ -696,8 +696,12 @@ export class CommanderPanel {
     // Shift+F3 has to go through the bridge even on local disk: the point of it
     // is that nothing but the bridge is allowed to interpret the bytes.
     if (state.location.kind === 'local' && mode !== 'ebcdic') {
-      const document = await vscode.workspace.openTextDocument(vscode.Uri.file(entryId));
-      await vscode.window.showTextDocument(document, { preview: mode === 'view' });
+      // vscode.open rather than openTextDocument: a file on disk gets the editor
+      // VS Code itself would pick. openTextDocument refuses a binary file — an
+      // MQ message copied down with its headers is one — where vscode.open shows
+      // VS Code's own notice with Open Anyway and the hex editor, and an image
+      // as an image.
+      await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(entryId), { preview: mode === 'view' });
       return;
     }
     if (mode === 'ebcdic' && state.location.kind === 'jes') {
