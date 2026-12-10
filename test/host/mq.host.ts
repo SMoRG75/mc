@@ -417,3 +417,77 @@ test('F4 edits a message\'s properties: Ctrl+S replaces it, same MsgId and body,
   await assert.rejects(form.write(bare.at, bare.entry, 'usr.Color string red', signal()), /no longer on the queue/);
   assert.equal((await ours()).entries.filter((e) => (e.dto.cells.data ?? '').includes('properties test')).length, 0);
 });
+
+const REMOTE = process.env.MC_HOST_MQ_REMOTE ?? '';
+
+test('a message on a transmission queue shows where it is going, and comes off it as it was put', async (t) => {
+  if (!REMOTE) {
+    t.skip('MC_HOST_MQ_REMOTE names no remote queue definition whose transmission queue has no channel running');
+    return;
+  }
+  const remote = (await mq.list(top, signal())).entries
+    .map((e) => (e.ref as { queue?: { name: string; remoteQueue?: string; remoteQmgr?: string; xmitQueue?: string } }).queue)
+    .find((q) => q?.name === REMOTE);
+  assert.ok(remote?.xmitQueue && remote.remoteQueue && remote.remoteQmgr, `${REMOTE} is a remote queue definition`);
+  const text = `on its way ${correlId.toString('hex')}`;
+  await withQueue(mqi().MQC.MQOO_OUTPUT, (mod, q, hConn) => {
+    const { MQC } = mod;
+    let handle: Mq.HMSG | undefined;
+    mod.CrtMh(hConn, new mod.MQCMHO(), (err, mh) => { if (!err) handle = mh; });
+    mod.SetMp(hConn, handle!, new mod.MQSMPO(), 'Color', new mod.MQPD(), 'red');
+    const pmo = new mod.MQPMO();
+    pmo.Options = MQC.MQPMO_NO_SYNCPOINT;
+    pmo.OriginalMsgHandle = handle!;
+    const md = new mod.MQMD();
+    md.Format = MQC.MQFMT_STRING;
+    md.CodedCharSetId = 1208;
+    md.CorrelId = correlId;
+    md.Priority = 6;
+    md.ReplyToQ = 'MC.HOST.REPLY';
+    mod.PutSync(q, md, pmo, text);
+  }, REMOTE);
+
+  const atXmit: PaneLocation = { ...top, path: `queue=${remote.xmitQueue}` };
+  const onXmit = async (): Promise<Entry[]> => (await mq.list(atXmit, signal())).entries
+    .filter((e) => (e.dto.cells.data ?? '').includes(correlId.toString('hex')));
+  const [sent] = await onXmit();
+  assert.ok(sent, `it waits on ${remote.xmitQueue}`);
+  assert.equal(sent.dto.cells.format, 'XQH › RFH2 › MQSTR');
+  assert.ok((sent.dto.cells.data ?? '').startsWith(`→ ${remote.remoteQueue} at ${remote.remoteQmgr}: on its way`));
+  const page = String(await mq.read(atXmit, sent, options({ mode: 'auto' }), signal()));
+  assert.match(page, /Transmission header \(MQXQH\)/);
+  assert.match(page, new RegExp(`^Going to\\s+${remote.remoteQueue.replace(/\./g, '\\.')} at ${remote.remoteQmgr}$`, 'm'));
+  assert.match(page, /^Reply to\s+MC\.HOST\.REPLY/m);
+  assert.match(page, /^  usr\.Color  red$/m);
+
+  const copy = async (from: PaneLocation, entry: Entry, to: PaneLocation): Promise<void> => {
+    const pipe = new PassThrough();
+    await Promise.all([
+      mq.readTo(from, entry, options(), pipe, signal()),
+      mq.writeFrom(to, 'message', pipe, options({ mode: 'auto' }), signal()),
+    ]);
+  };
+
+  // Onto an ordinary queue: as it was put — no XQH, its own priority and reply-to.
+  const { at } = await ours();
+  await copy(atXmit, sent, at);
+  const delivered = (await ours()).entries.find((e) => (e.dto.cells.data ?? '').startsWith('on its way'));
+  assert.ok(delivered, 'it is on the ordinary queue');
+  assert.equal(delivered.dto.cells.format, 'RFH2 › MQSTR');
+  const md = (delivered.ref as { message: { md: { priority: number; replyToQ: string } } }).message.md;
+  assert.equal(md.priority, 6);
+  assert.equal(md.replyToQ.trim(), 'MC.HOST.REPLY');
+
+  // Onto a transmission queue: as it is, header and all. Without one, refused.
+  await copy(atXmit, sent, atXmit);
+  assert.equal((await onXmit()).length, 2);
+  await assert.rejects(copy(at, delivered, atXmit), /is a transmission queue, and takes only messages with a transmission header/);
+
+  // F4 behind the XQH: every property taken away tells the MQMD inside it.
+  await mq.editForm.write(atXmit, sent, '', signal());
+  const formats = (await onXmit()).map((e) => e.dto.cells.format).sort();
+  assert.deepEqual(formats, ['XQH › MQSTR', 'XQH › RFH2 › MQSTR']);
+
+  await mq.remove(atXmit, await onXmit());
+  await mq.remove(at, [delivered]);
+});

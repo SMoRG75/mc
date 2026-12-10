@@ -5,7 +5,8 @@
  */
 import { decodeCcsid, ebcdicPage } from './codepages';
 import {
-  folderProperties, formatChain, parseHeaders, type DeadLetterHeader, type ParsedMessage, type Rfh2Header, type Shape,
+  folderProperties, formatChain, parseHeaders, type DeadLetterHeader, type Header, type ParsedMessage, type Shape,
+  type TransmissionHeader,
 } from './headers';
 import { formatBody } from './formatters';
 import { PCF } from './pcf';
@@ -104,15 +105,16 @@ export function reasonText(reason: number, names?: ReasonNames): string {
  * it can be read as text, control characters as dots, and the hex of the first
  * bytes otherwise — of the payload, after any headers. A dead letter starts
  * with why it died and where it was going, which is what a dead-letter queue
- * is looked at for.
+ * is looked at for; a message on a transmission queue with where it is going.
  */
 export function preview(message: BrowsedMessage, width = 80, names?: ReasonNames): string {
   const parsed = parse(message, message.head);
   const payload = message.head.subarray(parsed.payload.offset);
   const dead = parsed.headers.find((h): h is DeadLetterHeader => h.kind === 'dlh');
+  const sent = parsed.headers.find((h): h is TransmissionHeader => h.kind === 'xqh');
   const prefix = dead
     ? `${(names?.(dead.reason) ?? String(dead.reason)).replace(/^MQ(RC|FB)_/, '')} → ${dead.destQueue}: `
-    : '';
+    : sent ? `→ ${sent.remoteQueue} at ${sent.remoteQmgr}: ` : '';
   const ccsid = parsed.payload.ccsid;
   const text = bodyText(payload, parsed.payload)
     ?? (looksPrintable(payload, ccsid) ? decodeCcsid(payload, ccsid) : undefined);
@@ -254,7 +256,7 @@ function section(title: string): string {
   return `${'─'.repeat(20)} ${title} ${'─'.repeat(20)}`;
 }
 
-function renderHeader(header: DeadLetterHeader | Rfh2Header, names?: ReasonNames): string[] {
+function renderHeader(header: Header, names?: ReasonNames): string[] {
   const next = (shape: Shape): [string, string][] => [
     ['Format', shape.format.trim() || '(none)'],
     ['CCSID', String(shape.ccsid)],
@@ -270,6 +272,33 @@ function renderHeader(header: DeadLetterHeader | Rfh2Header, names?: ReasonNames
         ['Put here by', [header.putApplName && `'${header.putApplName}'`,
           APPL_TYPE[header.putApplType] && `(${APPL_TYPE[header.putApplType]})`].filter(Boolean).join(' ') || '(unknown)'],
         ['Put here', put ? `${put} UTC` : '(unknown)'],
+        ...next(header.next),
+      ]),
+    ];
+  }
+  if (header.kind === 'xqh') {
+    // The descriptor the message was put with, which the queue manager at the
+    // other end gives it back: the one on the transmission queue is a copy the
+    // queue manager made for the journey.
+    const o = header.original;
+    const put = putTimestamp({ putDate: o.putDate, putTime: o.putTime } as MessageDescriptor);
+    const reply = o.replyToQ ? `${o.replyToQ}${o.replyToQMgr ? ` at ${o.replyToQMgr}` : ''}` : '';
+    return [
+      section('Transmission header (MQXQH)'),
+      ...pairs([
+        ['Going to', `${header.remoteQueue} at ${header.remoteQmgr}`],
+        ['MsgId', `x'${hex(o.msgId)}'`],
+        ['CorrelId', `x'${hex(o.correlId)}'`],
+        ['Type', MSG_TYPE[o.msgType] ?? String(o.msgType)],
+        ['Persistence', PERSISTENCE[o.persistence] ?? String(o.persistence)],
+        ['Priority', String(o.priority)],
+        ['Put', put ? `${put} UTC` : '(unknown)'],
+        ['Put by', [o.userId && o.userId, o.putApplName && `'${o.putApplName}'`,
+          APPL_TYPE[o.putApplType] && `(${APPL_TYPE[o.putApplType]})`].filter(Boolean).join(' ') || '(unknown)'],
+        ['Expiry', o.expiry < 0 ? 'Unlimited' : `${(o.expiry / 10).toLocaleString('en-US')} s`],
+        ...(reply ? [['Reply to', reply] as [string, string]] : []),
+        ...(o.feedback ? [['Feedback', reasonText(o.feedback, names)] as [string, string]] : []),
+        ...(o.report ? [['Report', `x'${o.report.toString(16).toUpperCase().padStart(8, '0')}'`] as [string, string]] : []),
         ...next(header.next),
       ]),
     ];

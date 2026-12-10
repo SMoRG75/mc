@@ -1,8 +1,10 @@
 /**
  * The MQ headers a message body can start with, read off the front of it: the
- * dead-letter header (MQDLH) a queue manager puts on a message it could not
- * deliver, and the rules-and-formatting header (MQRFH2) that carries a
- * message's properties — JMS ones, and any an application set.
+ * transmission header (MQXQH) a message carries on a transmission queue, on
+ * its way to another queue manager; the dead-letter header (MQDLH) a queue
+ * manager puts on a message it could not deliver; and the rules-and-formatting
+ * header (MQRFH2) that carries a message's properties — JMS ones, and any an
+ * application set.
  *
  * Each header says in its own Format what follows it, so they are read as a
  * chain from the MQMD's Format until a format that is no header: the payload.
@@ -16,7 +18,11 @@ import { PCF } from './pcf';
 
 export const FORMAT_DEAD_LETTER = 'MQDEAD';
 export const FORMAT_RFH2 = 'MQHRF2';
+export const FORMAT_XMIT = 'MQXMIT';
 const DLH_LENGTH = 172;
+/** The XQH's own 104 bytes and the version-1 MQMD of the message it carries. */
+const XQH_LENGTH = 428;
+const XQH_MD = 104;
 const RFH2_FIXED = 36;
 
 /** What a stretch of the message is: its format, and the CCSID and encoding it is in. */
@@ -54,7 +60,54 @@ export interface Rfh2Header {
   next: Shape;
 }
 
-export type Header = DeadLetterHeader | Rfh2Header;
+/**
+ * The MQMD a message had when it was put, kept in its transmission header for
+ * the queue manager at the other end — so the one on the transmission queue
+ * is the queue manager's, and this is the application's.
+ */
+export interface OriginalDescriptor {
+  msgId: Buffer;
+  correlId: Buffer;
+  report: number;
+  msgType: number;
+  /** Tenths of a second left, or -1 for unlimited. */
+  expiry: number;
+  feedback: number;
+  priority: number;
+  persistence: number;
+  backoutCount: number;
+  replyToQ: string;
+  replyToQMgr: string;
+  userId: string;
+  putApplType: number;
+  putApplName: string;
+  putDate: string;
+  putTime: string;
+}
+
+export interface TransmissionHeader {
+  kind: 'xqh';
+  offset: number;
+  length: number;
+  /** Where it is going: a queue on another queue manager. */
+  remoteQueue: string;
+  remoteQmgr: string;
+  original: OriginalDescriptor;
+  /** What follows — from the MQMD inside, as it is the one describing it. */
+  next: Shape;
+}
+
+export type Header = DeadLetterHeader | Rfh2Header | TransmissionHeader;
+
+/**
+ * Where a header keeps the encoding, CCSID and format of what follows it:
+ * in its own fields, or — for the transmission header — in the MQMD inside.
+ */
+export const NEXT_FIELDS: Record<'dlh' | 'xqh' | 'rfh2', { encoding: number; ccsid: number; format: number }> = {
+  dlh: { encoding: 108, ccsid: 112, format: 116 },
+  xqh: { encoding: XQH_MD + 24, ccsid: XQH_MD + 28, format: XQH_MD + 32 },
+  rfh2: { encoding: 12, ccsid: 16, format: 20 },
+};
 
 export interface ParsedMessage {
   headers: Header[];
@@ -81,6 +134,7 @@ export function parseHeaders(data: Buffer, md: Shape): ParsedMessage {
     let header: Header | string;
     if (shape.format === FORMAT_DEAD_LETTER) header = readDeadLetter(reader);
     else if (shape.format === FORMAT_RFH2) header = readRfh2(reader);
+    else if (shape.format === FORMAT_XMIT) header = readTransmission(reader);
     else break;
     if (typeof header === 'string') {
       return { headers, payload: { ...shape, offset }, problem: header };
@@ -93,8 +147,10 @@ export function parseHeaders(data: Buffer, md: Shape): ParsedMessage {
 }
 
 function readDeadLetter(r: Reader): DeadLetterHeader | string {
+  // The eye-catcher first, where there are four bytes to look at: a body
+  // that is no header at all is not one cut short.
+  if (r.has(4) && !r.isStrucId(0, 'DLH ')) return 'The MQMD says a dead-letter header follows, and none does.';
   if (!r.has(DLH_LENGTH)) return 'The dead-letter header is cut off here.';
-  if (!r.isStrucId(0, 'DLH ')) return 'The MQMD says a dead-letter header follows, and none does.';
   return {
     kind: 'dlh',
     offset: r.offset,
@@ -110,9 +166,42 @@ function readDeadLetter(r: Reader): DeadLetterHeader | string {
   };
 }
 
+function readTransmission(r: Reader): TransmissionHeader | string {
+  if (r.has(4) && !r.isStrucId(0, 'XQH ')) return 'The MQMD says a transmission header follows, and none does.';
+  if (!r.has(XQH_LENGTH)) return 'The transmission header is cut off here.';
+  if (!r.isStrucId(XQH_MD, 'MD  ')) return 'The transmission header has no message descriptor where it should.';
+  const md = (at: number): number => XQH_MD + at;
+  return {
+    kind: 'xqh',
+    offset: r.offset,
+    length: XQH_LENGTH,
+    remoteQueue: r.string(8, 48),
+    remoteQmgr: r.string(56, 48),
+    original: {
+      report: r.int(md(8)),
+      msgType: r.int(md(12)),
+      expiry: r.int(md(16)),
+      feedback: r.int(md(20)),
+      priority: r.int(md(40)),
+      persistence: r.int(md(44)),
+      msgId: Buffer.from(r.bytes(md(48), 24)),
+      correlId: Buffer.from(r.bytes(md(72), 24)),
+      backoutCount: r.int(md(96)),
+      replyToQ: r.string(md(100), 48),
+      replyToQMgr: r.string(md(148), 48),
+      userId: r.string(md(196), 12),
+      putApplType: r.int(md(272)),
+      putApplName: r.string(md(276), 28),
+      putDate: r.string(md(304), 8),
+      putTime: r.string(md(312), 8),
+    },
+    next: { encoding: r.int(md(24)), ccsid: r.int(md(28)), format: r.string(md(32), 8) },
+  };
+}
+
 function readRfh2(r: Reader): Rfh2Header | string {
+  if (r.has(4) && !r.isStrucId(0, 'RFH ')) return 'The MQMD says an RFH2 header follows, and none does.';
   if (!r.has(RFH2_FIXED)) return 'The RFH2 header is cut off here.';
-  if (!r.isStrucId(0, 'RFH ')) return 'The MQMD says an RFH2 header follows, and none does.';
   const length = r.int(8);
   if (length < RFH2_FIXED) return `The RFH2 header says it is ${length} bytes long, which is shorter than its fixed part.`;
   if (!r.has(length)) return 'The RFH2 header is cut off here.';
@@ -173,6 +262,8 @@ class Reader {
 const EBCDIC_IDS: Record<string, Buffer> = {
   'DLH ': Buffer.from([0xc4, 0xd3, 0xc8, 0x40]),
   'RFH ': Buffer.from([0xd9, 0xc6, 0xc8, 0x40]),
+  'XQH ': Buffer.from([0xe7, 0xd8, 0xc8, 0x40]),
+  'MD  ': Buffer.from([0xd4, 0xc4, 0x40, 0x40]),
 };
 
 /** One property in an RFH2 folder, by its path: `usr.Color`, `jms.Dst`. */
@@ -248,8 +339,10 @@ function unescapeXml(text: string): string {
     .replace(/&amp;/g, '&');
 }
 
+const SHORT: Record<Header['kind'], string> = { dlh: 'DLH', rfh2: 'RFH2', xqh: 'XQH' };
+
 /** `MQDEAD › MQHRF2 › MQSTR`, short: `DLH › RFH2 › MQSTR`. What the Format column shows. */
 export function formatChain(parsed: ParsedMessage): string {
-  const names = parsed.headers.map((h) => (h.kind === 'dlh' ? 'DLH' : 'RFH2'));
+  const names = parsed.headers.map((h) => SHORT[h.kind]);
   return [...names, parsed.payload.format.trim()].filter(Boolean).join(' › ');
 }

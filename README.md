@@ -65,11 +65,13 @@ Windows one.
 
 The MQ tests run against a queue manager instead: `MC_HOST_MQ_PROFILE` names
 an `mqi` profile, `MC_HOST_MQ_QUEUE` a local queue they may put three messages
-on, which they take off again by their CorrelId. Set alone, they are the only
-tests that run — against the WSL queue manager below, for instance:
+on, which they take off again by their CorrelId. `MC_HOST_MQ_REMOTE`, if set,
+names a remote queue definition whose transmission queue no channel empties,
+for the transmission-queue test. Set alone, they are the only tests that run —
+against the WSL queue manager below, for instance:
 
 ```bash
-MC_HOST_MQ_PROFILE=qm1 MC_HOST_MQ_QUEUE=DEV.QUEUE.1 npm run test:host
+MC_HOST_MQ_PROFILE=qm1 MC_HOST_MQ_QUEUE=DEV.QUEUE.1 MC_HOST_MQ_REMOTE=DEV.REMOTE.1 npm run test:host
 ```
 
 `MC_HOST_PROFILE` may name an `rse` profile too, and the same tests then run
@@ -102,11 +104,14 @@ when the MQMD says `MQSTR` in a CCSID mc can read and in hex otherwise;
 attributes.
 
 Headers at the front of a body are read and shown for what they are: a
+transmission header (MQXQH) with the queue and queue manager the message is
+going to and the MQMD it was put with; a
 dead-letter header (MQDLH) with the reason the message died, spelled out, and
 the queue it was going to; an MQRFH2 with its folders as properties —
 `usr.Color  red`, `jms.Dst  queue:///APP.Q`. The Format column shows the
 chain, `DLH › RFH2 › MQSTR`; on a dead-letter queue the Data column starts
-with the reason and the destination. Properties are browsed as an RFH2
+with the reason and the destination, and on a transmission queue with where
+the message is going, `→ APP.ORDERS at QM2`. Properties are browsed as an RFH2
 whatever the queue's PROPCTL says, so none are left out. `SYSTEM.*` and
 temporary dynamic queues — programs' reply queues, mc's own among them — stay
 out of the list until `Ctrl+F` asks for them.
@@ -129,7 +134,14 @@ when) is the user's own. Puts go one at a time, so several arrive in the order
 they were marked. `F6` moves: a copy, then the original got off. A dead letter
 copied or moved onto a queue goes on without its dead-letter header, in the
 format, CCSID and encoding the header kept — as a dead-letter handler retries
-one; copied out to a file, it keeps the header. `F8` gets
+one; copied out to a file, it keeps the header. A message copied or moved off
+a transmission queue onto an ordinary one goes as it was put — without its
+transmission header, and with the persistence, priority, expiry, CorrelId and
+reply-to its MQMD in there kept — which is how messages stuck behind a channel
+that is down are delivered by hand. Onto a transmission queue it keeps the
+header, and a message without one is refused there: the channel would only
+send it to the dead-letter queue. A file that starts with an MQ header, as a
+message saved with `F5` does, is put with that header's format. `F8` gets
 the marked messages off the queue. A whole queue copied onto the queue list
 goes into the queue of the same name there, which has to exist: mc defines,
 deletes and empties no queues itself.
@@ -206,7 +218,10 @@ To have a queue manager to try against, IBM MQ Advanced for Developers is free
 for development and installs in WSL's Ubuntu (or any Ubuntu x64).
 [`scripts/mq/setup-wsl.sh`](scripts/mq/setup-wsl.sh) downloads it, installs the
 server, creates queue manager `QM1` with the queues and channel in
-[`scripts/mq/dev-qm.mqsc`](scripts/mq/dev-qm.mqsc), and puts three messages on
+[`scripts/mq/dev-qm.mqsc`](scripts/mq/dev-qm.mqsc) — among them transmission
+queue `QM2`, for a queue manager that is not there, and `DEV.REMOTE.1`, which
+sends to it, so what is put there stays with its transmission header, as on a
+channel that is down — and puts three messages on
 `DEV.QUEUE.1`. `--accept-license` accepts IBM's licence for it, which the
 download carries in `MQServer/licenses`. From the repository:
 
@@ -223,8 +238,9 @@ manager and on nothing else.
 [`scripts/mq/put-samples.mjs`](scripts/mq/put-samples.mjs) puts one message of
 each kind the pane shows differently on a queue (`DEV.QUEUE.1` unless named):
 text, EBCDIC, bytes, JSON and XML for `F3` to lay out, a body that only looks
-like JSON, properties of every type `F4` edits, and a genuine dead letter — a
-confirm-on-arrival report with nowhere to go. It connects over the channel, as
+like JSON, properties of every type `F4` edits, a genuine dead letter — a
+confirm-on-arrival report with nowhere to go — and a message on its way to
+`QM2` through `DEV.REMOTE.1`. It connects over the channel, as
 mc does, with what `setup-wsl.sh` set up; `MQ_HOST`, `MQ_PORT`, `MQ_QMGR`,
 `MQ_CHANNEL`, `MQ_APP_USER` and `MQ_APP_PASSWORD` point it elsewhere.
 

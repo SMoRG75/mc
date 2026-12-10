@@ -20,6 +20,7 @@ import type * as Mq from 'ibmmq';
 import { CredentialsRefused, UserFacingError } from '../core/errors';
 import { log } from '../core/log';
 import { Serializer } from '../core/serial';
+import type { Envelope } from './envelope';
 import type { BrowsedMessage, MessageDescriptor } from './message';
 import { decodeMessage, encodeCommand, isLast, NATIVE_ENCODING, PCF, type PcfMessage } from './pcf';
 import { QUEUE_ATTRS, queueFromPcf, type QueueInfo } from './queues';
@@ -595,11 +596,10 @@ export class MqConnection {
 /** What a put sets in the MQMD: the descriptor of a message being copied, or a file's. */
 export interface PutDescriptor {
   /**
-   * A dead-letter header at the front of the body, to be taken off before the
-   * put: its length, and the format, CCSID and encoding of what it covers,
-   * which the put uses instead. See `MqProvider.writeFrom`.
+   * The dead-letter and transmission headers the body starts with, for the
+   * target to take off or keep: see `unwrap` in envelope.ts.
    */
-  deadLetter?: { length: number; format: string; ccsid: number; encoding: number };
+  envelopes?: Envelope[];
   format: string;
   ccsid: number;
   encoding: number;

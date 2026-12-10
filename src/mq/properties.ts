@@ -11,7 +11,8 @@ import { UserFacingError } from '../core/errors';
 import { decodeEbcdic } from '../core/ebcdic';
 import { ebcdicPage } from './codepages';
 import {
-  FORMAT_RFH2, folderProperties, parseHeaders, type FolderProperty, type Header, type Rfh2Header, type Shape,
+  FORMAT_RFH2, NEXT_FIELDS, folderProperties, parseHeaders, type FolderProperty, type Header, type Rfh2Header,
+  type Shape,
 } from './headers';
 import { PCF } from './pcf';
 
@@ -32,8 +33,6 @@ const SEGMENT = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 
 const UTF8 = 1208;
 const RFH2_FIXED = 36;
-/** Where a dead-letter header keeps the encoding, CCSID and format of what follows it. */
-const DLH_NEXT = { encoding: 108, ccsid: 112, format: 116 };
 
 /**
  * The text F4 opens: a comment that says what saving does, then one property
@@ -189,8 +188,8 @@ export interface Rewritten {
  * A folder whose properties are as they were keeps its XML byte for byte;
  * one that changed is written anew. No properties left takes the RFH2 away;
  * properties on a message without one put an RFH2 in front of its payload.
- * Either way the structure before it — the MQMD, or a dead-letter header —
- * is told what now follows it.
+ * Either way the structure before it — the MQMD, a dead-letter header, or
+ * the MQMD inside a transmission header — is told what now follows it.
  */
 export function rewriteProperties(body: Buffer, md: Shape, properties: readonly FolderProperty[]): Rewritten {
   const parsed = parseHeaders(body, md);
@@ -218,7 +217,8 @@ export function rewriteProperties(body: Buffer, md: Shape, properties: readonly 
   }
 
   if (folders.length === 0) return { body, shape, changed: false };
-  // A new RFH2 goes after any dead-letter header, right in front of the payload.
+  // A new RFH2 goes after any dead-letter or transmission header, right in
+  // front of the payload.
   const at = parsed.payload.offset;
   const payload: Shape = { format: parsed.payload.format, ccsid: parsed.payload.ccsid, encoding: parsed.payload.encoding };
   // The RFH2 is written in the CCSID the structure before it names: the
@@ -236,19 +236,19 @@ export function rewriteProperties(body: Buffer, md: Shape, properties: readonly 
 
 /**
  * Tells the structure in front of position `index` in the chain what follows
- * it now: the MQMD, which is returned, or a dead-letter header, patched in
- * place in `out`.
+ * it now: the MQMD, which is returned, or the header before, patched in place
+ * in `out` — in the encoding and CCSID the structure before *that* gave it.
  */
 function tellPrevious(out: Buffer, headers: Header[], index: number, md: Shape, next: Shape): Shape {
   if (index === 0) return next;
   const previous = headers[index - 1]!;
-  if (previous.kind !== 'dlh') throw new Error('Only a dead-letter header comes before the first RFH2.');
+  const fields = NEXT_FIELDS[previous.kind];
   const before = index === 1 ? md : headers[index - 2]!.next;
   const little = littleEndian(before.encoding);
   const o = previous.offset;
-  writeInt(out, o + DLH_NEXT.encoding, next.encoding, little);
-  writeInt(out, o + DLH_NEXT.ccsid, next.ccsid, little);
-  fixedChars(next.format, 8, before.ccsid).copy(out, o + DLH_NEXT.format);
+  writeInt(out, o + fields.encoding, next.encoding, little);
+  writeInt(out, o + fields.ccsid, next.ccsid, little);
+  fixedChars(next.format, 8, before.ccsid).copy(out, o + fields.format);
   return md;
 }
 

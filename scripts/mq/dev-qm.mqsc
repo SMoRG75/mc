@@ -8,6 +8,13 @@ DEFINE QLOCAL('DEV.QUEUE.3') REPLACE
 DEFINE QLOCAL('DEV.DEAD.LETTER.QUEUE') REPLACE
 ALTER QMGR DEADQ('DEV.DEAD.LETTER.QUEUE')
 
+* A transmission queue for a queue manager QM2 that is not there, and a
+* remote queue definition that sends to it. With no channel to take them,
+* messages put to DEV.REMOTE.1 stay on QM2 with their transmission header,
+* as they would on a real one with its channel down.
+DEFINE QLOCAL('QM2') USAGE(XMITQ) DESCR('Transmission queue to QM2, which has no channel') REPLACE
+DEFINE QREMOTE('DEV.REMOTE.1') RNAME('APP.ORDERS') RQMNAME('QM2') XMITQ('QM2') REPLACE
+
 * The client channel mc connects through.
 DEFINE CHANNEL('DEV.APP.SVRCONN') CHLTYPE(SVRCONN) TRPTYPE(TCP) MCAUSER(' ') REPLACE
 

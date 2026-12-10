@@ -1,7 +1,8 @@
 // Puts a set of sample messages on a queue of the test queue manager that
 // setup-wsl.sh made, one of each kind mc's MQ pane shows something different
 // for: plain text, EBCDIC, bytes, JSON and XML laid out by F3, a body that only
-// looks like JSON, properties of every type F4 edits, and a genuine dead letter.
+// looks like JSON, properties of every type F4 edits, a genuine dead letter, and
+// a message on its way to QM2, held on transmission queue QM2 with its header.
 // From the repository, with the IBM MQ client installed (see the README):
 //
 //   node scripts/mq/put-samples.mjs [queue]
@@ -124,6 +125,19 @@ try {
     gmo.MatchOptions = MQC.MQMO_MATCH_MSG_ID;
     mq.GetSync(q, got, gmo, Buffer.alloc(1024), (err) => { if (err && err.mqrc !== 2079) throw err; });
     console.log("put a dead letter, by way of a report to NO.SUCH.REPLY: see the queue manager's dead-letter queue");
+
+    // Through the remote queue definition: the queue manager wraps it in a
+    // transmission header and leaves it on QM2, which no channel empties.
+    const remote = await open(hConn, 'DEV.REMOTE.1', MQC.MQOO_OUTPUT);
+    try {
+      const sent = new mq.MQMD();
+      sent.Priority = 6;
+      sent.ReplyToQ = 'APP.REPLIES';
+      put(hConn, remote, { body: 'order 1007, on its way to QM2', properties: { Color: 'green' } }, sent);
+      console.log('put a message on its way to APP.ORDERS at QM2: see transmission queue QM2');
+    } finally {
+      await close(remote);
+    }
   } finally {
     await close(q);
   }

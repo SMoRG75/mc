@@ -4,7 +4,7 @@ import type { EditForm, Entry, Listing, ListOptions, PaneProvider, SourceItem } 
 import { UserFacingError } from '../core/errors';
 import { resolveMode } from '../core/text';
 import { reasonName, type MqConnections, type PutDescriptor } from '../mq/client';
-import { attachDescriptor, descriptorOf } from '../mq/envelope';
+import { attachDescriptor, descriptorOf, envelopesOf, formatOfBytes, unwrap } from '../mq/envelope';
 import { NATIVE_ENCODING, PCF } from '../mq/pcf';
 import { parseProperties, renderProperties, rewriteProperties } from '../mq/properties';
 import { formatOf, hex, parse, preview, putTimestamp, renderMessage, type BrowsedMessage } from '../mq/message';
@@ -320,15 +320,14 @@ export class MqProvider implements PaneProvider {
     if (ref.kind === 'message') {
       const { md } = ref.message;
       data = (await this.body(loc, ref, signal)).body;
-      const [first] = parse(ref.message, data).headers;
-      const descriptor: PutDescriptor = {
+      const envelopes = envelopesOf(parse(ref.message, data).headers);
+      attachDescriptor(sink, {
         format: md.format, ccsid: md.ccsid, encoding: md.encoding,
         persistence: md.persistence, priority: md.priority, expiry: md.expiry,
         correlId: md.correlId, replyToQ: md.replyToQ, replyToQMgr: md.replyToQMgr,
         msgType: md.msgType, feedback: md.feedback,
-      };
-      if (first?.kind === 'dlh') descriptor.deadLetter = { length: first.length, ...first.next };
-      attachDescriptor(sink, descriptor);
+        ...(envelopes.length > 0 ? { envelopes } : {}),
+      });
     } else {
       data = await this.read(loc, entry, options, signal);
     }
@@ -362,9 +361,12 @@ export class MqProvider implements PaneProvider {
 
   /**
    * F5 onto a queue: the file, or the message, put as one message. A message
-   * from another MQ pane keeps its descriptor; a file is put as text (MQSTR,
-   * UTF-8) or as bytes (no format) by the same rule F5 uses everywhere — the
-   * transfer dialog's mode, and the binary extensions for `auto`.
+   * from another MQ pane keeps its descriptor, and its dead-letter and
+   * transmission headers come off or stay as `unwrap` says for the queue it
+   * goes onto. A file is put as text (MQSTR, UTF-8) or as bytes by the same
+   * rule F5 uses everywhere — the transfer dialog's mode, and the binary
+   * extensions for `auto` — and bytes that start with an MQ header, as a
+   * message saved with F5 does, are put with that header's format.
    */
   async writeFrom(
     loc: PaneLocation, name: string, source: Readable, options: TransferOptions, signal: AbortSignal,
@@ -377,24 +379,33 @@ export class MqProvider implements PaneProvider {
         'Open the queue with Enter first. A whole queue copied here goes into the queue of the same name.',
       );
     }
-    let body = await collect(source, signal);
-    let descriptor = descriptorOf(source) ?? (
-      resolveMode(options, name, this.settings.binaryExtensions()) === 'binary'
-        ? { format: '', ccsid: UTF8, encoding: NATIVE_ENCODING }
-        : { format: 'MQSTR', ccsid: UTF8, encoding: NATIVE_ENCODING }
-    );
-    // A dead letter goes onto a queue as the message it was before it died:
-    // without the header, in the format, CCSID and encoding the header kept —
-    // which is what a dead-letter handler does when it retries one. On disk
-    // it keeps the header, which is part of what it is there.
-    const dead = descriptor.deadLetter;
-    if (dead) {
-      body = body.subarray(dead.length);
-      descriptor = { ...descriptor, format: dead.format, ccsid: dead.ccsid, encoding: dead.encoding, deadLetter: undefined };
-    }
-    const put = descriptor;
-    await this.connections.run(loc.profile, (c) => c.put(queue, body, put), signal, { retry: false });
+    const data = await collect(source, signal);
+    const binary = resolveMode(options, name, this.settings.binaryExtensions()) === 'binary';
+    const from = descriptorOf(source) ?? (binary
+      ? formatOfBytes(data) ?? { format: '', ccsid: UTF8, encoding: NATIVE_ENCODING }
+      : { format: 'MQSTR', ccsid: UTF8, encoding: NATIVE_ENCODING });
+    const target = await this.queueInfo(loc.profile, queue, signal);
+    const { body, descriptor } = unwrap(data, from, { name: queue, transmission: target?.transmission ?? false });
+    await this.connections.run(loc.profile, (c) => c.put(queue, body, descriptor), signal, { retry: false });
   }
+
+  /**
+   * What a queue is, for `writeFrom` to know a transmission queue when it
+   * sees one: asked once a minute at most, as a copy of a thousand messages
+   * would otherwise ask a thousand times. Undefined for a queue PCF cannot
+   * find, which the put itself will then say more about.
+   */
+  private async queueInfo(profile: string, queue: string, signal: AbortSignal): Promise<QueueInfo | undefined> {
+    const key = `${profile}\u0000${queue}`;
+    const cached = this.queues.get(key);
+    if (cached && Date.now() - cached.at < 60_000) return cached.info;
+    const found = await this.connections.run(profile, (c) => c.inquireQueues(queue, signal), signal);
+    const info = found.find((q) => q.name === queue);
+    this.queues.set(key, { info, at: Date.now() });
+    return info;
+  }
+
+  private readonly queues = new Map<string, { info: QueueInfo | undefined; at: number }>();
 
   /**
    * Where a whole queue copied onto the queue list goes: the queue of the same
