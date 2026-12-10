@@ -14,7 +14,7 @@
 import { UserFacingError } from '../core/errors';
 import type { PutDescriptor } from './client';
 import {
-  FORMAT_DEAD_LETTER, FORMAT_RFH2, FORMAT_XMIT, type Header, type OriginalDescriptor, type Shape,
+  FORMAT_CICS, FORMAT_DEAD_LETTER, FORMAT_IMS, FORMAT_RFH2, FORMAT_XMIT, type Header, type OriginalDescriptor, type Shape,
 } from './headers';
 import { NATIVE_ENCODING } from './pcf';
 
@@ -42,11 +42,15 @@ export interface Envelope {
   original?: OriginalDescriptor;
 }
 
-/** The envelopes a message starts with, outermost first, as `parseHeaders` found them. */
+/**
+ * The envelopes a message starts with, outermost first, as `parseHeaders`
+ * found them. A bridge header (MQIIH, MQCIH) is no envelope: it is the
+ * request itself, what IMS or CICS is to run, and goes where the message goes.
+ */
 export function envelopesOf(headers: readonly Header[]): Envelope[] {
   const envelopes: Envelope[] = [];
   for (const header of headers) {
-    if (header.kind === 'rfh2') break;
+    if (header.kind !== 'dlh' && header.kind !== 'xqh') break;
     envelopes.push({
       kind: header.kind, length: header.length, next: header.next,
       ...(header.kind === 'xqh' ? { original: header.original } : {}),
@@ -103,14 +107,16 @@ export function unwrap(
 
 /**
  * The format a file is put with when it starts with an MQ header — a message
- * saved from a transmission or dead-letter queue, headers and all — so that
- * it goes back as what it was: integers in the byte order its version field
- * reads in, and in EBCDIC where its eye-catcher is.
+ * saved from a transmission or dead-letter queue, headers and all, or a
+ * request to the IMS or CICS bridge — so that it goes back as what it was:
+ * integers in the byte order its version field reads in, and in EBCDIC where
+ * its eye-catcher is.
  */
 export function formatOfBytes(body: Buffer): Shape | undefined {
   if (body.length < 8) return undefined;
   const ids: [string, string, number][] = [
     ['XQH ', FORMAT_XMIT, 0xe7], ['DLH ', FORMAT_DEAD_LETTER, 0xc4], ['RFH ', FORMAT_RFH2, 0xd9],
+    ['IIH ', FORMAT_IMS, 0xc9], ['CIH ', FORMAT_CICS, 0xc3],
   ];
   for (const [id, format, ebcdicFirst] of ids) {
     const ascii = body.subarray(0, 4).toString('latin1') === id;
@@ -128,6 +134,8 @@ const EBCDIC_TAILS: Record<string, Buffer> = {
   'XQH ': Buffer.from([0xd8, 0xc8, 0x40]),
   'DLH ': Buffer.from([0xd3, 0xc8, 0x40]),
   'RFH ': Buffer.from([0xc6, 0xc8, 0x40]),
+  'IIH ': Buffer.from([0xc9, 0xc8, 0x40]),
+  'CIH ': Buffer.from([0xc9, 0xc8, 0x40]),
 };
 
 /** MQENC_NATIVE on z/OS: big-endian integers, IBM hex floats. */

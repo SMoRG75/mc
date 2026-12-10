@@ -491,3 +491,107 @@ test('a message on a transmission queue shows where it is going, and comes off i
   await mq.remove(atXmit, await onXmit());
   await mq.remove(at, [delivered]);
 });
+
+/** An MQIIH in ASCII and the client's own byte order, as a program on Linux or Windows builds one. */
+function imsBridgeHeader(): Buffer {
+  const chars = (value: string, length: number): Buffer => Buffer.from(value.padEnd(length).slice(0, length), 'latin1');
+  const int = (value: number): Buffer => { const b = Buffer.alloc(4); b.writeInt32LE(value); return b; };
+  return Buffer.concat([
+    chars('IIH', 4), int(1), int(84), int(0), int(0), chars('MQIMSVS', 8), int(0),
+    chars('LTERM1', 8), chars('MFSMAP1', 8), chars('MQIMSVS', 8), chars('', 8), Buffer.alloc(16),
+    chars(' ', 1), chars('1', 1), chars('C', 1), chars(' ', 1),
+  ]);
+}
+
+/** A version-2 MQCIH as the CICS bridge sends back a request that abended. */
+function cicsBridgeHeader(): Buffer {
+  const chars = (value: string, length: number): Buffer => Buffer.from(value.padEnd(length).slice(0, length), 'latin1');
+  const int = (value: number): Buffer => { const b = Buffer.alloc(4); b.writeInt32LE(value); return b; };
+  return Buffer.concat([
+    chars('CIH', 4), int(2), int(180), int(0), int(0), chars('', 8), int(0),
+    int(5), int(2), int(0), int(0x111), int(-2), int(1), int(-1), int(0), int(0), int(0), int(0),
+    Buffer.from('0102030405060708', 'hex'), chars('', 4), chars('ASRA', 4), chars('', 8), chars('', 8),
+    chars('', 8), chars('', 4), chars('', 4), chars('ORD1', 4), chars('', 4), chars('', 4), chars('', 4),
+    chars('', 4), chars('', 4), chars('', 8), chars('', 8), int(0), int(0), int(0), int(0),
+  ]);
+}
+
+test('IMS and CICS bridge messages show their headers, keep them when copied, and take properties in front', async () => {
+  const tag = correlId.toString('hex');
+  const segment = Buffer.from(`IVTNO DISPLAY LAST1 ${tag}`, 'latin1');
+  const ll = Buffer.alloc(4);
+  ll.writeUInt16LE(segment.length + 4);
+  const ims = Buffer.concat([imsBridgeHeader(), ll, segment]);
+  const cics = Buffer.concat([cicsBridgeHeader(), Buffer.from(`ORDPROG reply ${tag}`, 'latin1')]);
+  await withQueue(mqi().MQC.MQOO_OUTPUT, (mod, q) => {
+    for (const [body, format] of [[ims, 'MQIMS   '], [cics, 'MQCICS  ']] as const) {
+      const md = new mod.MQMD();
+      md.CorrelId = correlId;
+      md.Format = format as Mq.MQMD['Format'];
+      md.CodedCharSetId = 1208;
+      const pmo = new mod.MQPMO();
+      pmo.Options = mod.MQC.MQPMO_NO_SYNCPOINT;
+      mod.PutSync(q, md, pmo, body);
+    }
+  });
+
+  const bridged = async (): Promise<{ at: PaneLocation; ims: Entry[]; cics: Entry[] }> => {
+    const { at, entries } = await ours();
+    const has = (e: Entry, what: string): boolean => (e.dto.cells.format ?? '').split(' › ').includes(what);
+    return { at, ims: entries.filter((e) => has(e, 'IIH')), cics: entries.filter((e) => has(e, 'CIH')) };
+  };
+  const { at, ims: [request], cics: [reply] } = await bridged();
+  assert.ok(request && reply, 'both are on the queue');
+  assert.equal(request.dto.cells.format, 'IIH › MQIMSVS');
+  assert.equal(request.dto.cells.data, `IVTNO DISPLAY LAST1 ${tag}`);
+  assert.equal(reply.dto.cells.format, 'CIH');
+  assert.equal(reply.dto.cells.data, `APPLICATION_ABEND ASRA: ORDPROG reply ${tag}`.slice(0, 80));
+
+  const view = (entry: Entry, where = at) => mq.read(where, entry, options({ mode: 'auto' }), signal()).then(String);
+  const imsPage = await view(request);
+  assert.match(imsPage, /IMS bridge header \(MQIIH\)/);
+  assert.match(imsPage, /^LTERM override\s+LTERM1$/m);
+  assert.match(imsPage, /^Commit mode\s+Send then commit \(CM1\)$/m);
+  assert.match(imsPage, /^Transaction state\s+Not in conversation$/m);
+  const cicsPage = await view(reply);
+  assert.match(cicsPage, /CICS bridge header \(MQCIH\)/);
+  assert.match(cicsPage, /^Return code\s+MQCRC_APPLICATION_ABEND \(5\)$/m);
+  assert.match(cicsPage, /^Abend code\s+ASRA$/m);
+  assert.match(cicsPage, /^Transaction\s+ORD1$/m);
+  assert.match(cicsPage, /^Facility\s+x'0102030405060708'$/m);
+
+  // A copy is the request still: the bridge header goes with it.
+  const pipe = new PassThrough();
+  await Promise.all([
+    mq.readTo(at, request, options(), pipe, signal()),
+    mq.writeFrom(at, 'message', pipe, options({ mode: 'auto' }), signal()),
+  ]);
+  const copied = await bridged();
+  assert.equal(copied.ims.length, 2);
+  assert.deepEqual(copied.ims.map((e) => e.dto.cells.format), ['IIH › MQIMSVS', 'IIH › MQIMSVS']);
+
+  // Saved to a file and put back with F5, it is MQCICS again, by its eye-catcher.
+  await mq.writeFrom(at, 'reply.bin', Readable.from([cics]), options({ mode: 'auto' }), signal());
+  const [fromFile] = await byBody(at, cics);
+  assert.ok(fromFile, 'the file is on the queue');
+  assert.equal(fromFile.dto.cells.format, 'CIH');
+  await mq.remove(at, [fromFile]);
+
+  // F4: properties go in front of the IIH, where the bridge does not see them as part of the request.
+  await mq.editForm.write(at, copied.ims[1]!, 'usr.Color string red', signal());
+  const withProperties = (await bridged()).ims.find((e) => e.dto.cells.format !== 'IIH › MQIMSVS');
+  assert.ok(withProperties, 'the copy has properties now');
+  assert.equal(withProperties.dto.cells.format, 'RFH2 › IIH › MQIMSVS');
+  const page = await view(withProperties);
+  assert.match(page, /^  usr\.Color  red$/m);
+  assert.match(page, /^LTERM override\s+LTERM1$/m);
+  assert.deepEqual(
+    (await mq.read(at, withProperties, options({ mode: 'binary' }), signal())).subarray(-ims.length), ims,
+    'the IIH and the IMS data are as they were',
+  );
+  await mq.editForm.write(at, withProperties, '', signal());
+  assert.deepEqual((await bridged()).ims.map((e) => e.dto.cells.format), ['IIH › MQIMSVS', 'IIH › MQIMSVS']);
+
+  const done = await bridged();
+  await mq.remove(at, [...done.ims, ...done.cics]);
+});

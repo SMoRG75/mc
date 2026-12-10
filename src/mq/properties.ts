@@ -187,9 +187,10 @@ export interface Rewritten {
  * `body` with its first RFH2 holding `properties` and nothing else changed.
  * A folder whose properties are as they were keeps its XML byte for byte;
  * one that changed is written anew. No properties left takes the RFH2 away;
- * properties on a message without one put an RFH2 in front of its payload.
- * Either way the structure before it — the MQMD, a dead-letter header, or
- * the MQMD inside a transmission header — is told what now follows it.
+ * properties on a message without one put an RFH2 in front of its payload,
+ * or in front of its IMS or CICS bridge header. Either way the structure
+ * before it — the MQMD, a header, or the MQMD inside a transmission header —
+ * is told what now follows it.
  */
 export function rewriteProperties(body: Buffer, md: Shape, properties: readonly FolderProperty[]): Rewritten {
   const parsed = parseHeaders(body, md);
@@ -218,9 +219,14 @@ export function rewriteProperties(body: Buffer, md: Shape, properties: readonly 
 
   if (folders.length === 0) return { body, shape, changed: false };
   // A new RFH2 goes after any dead-letter or transmission header, right in
-  // front of the payload.
-  const at = parsed.payload.offset;
-  const payload: Shape = { format: parsed.payload.format, ccsid: parsed.payload.ccsid, encoding: parsed.payload.encoding };
+  // front of the payload — or of a bridge header, which the bridge reads
+  // straight before the data it describes, and would hand an RFH2 behind it
+  // to IMS or CICS as part of the request.
+  const bridge = parsed.headers.findIndex((h) => h.kind === 'iih' || h.kind === 'cih');
+  const place = bridge < 0 ? parsed.headers.length : bridge;
+  const at = bridge < 0 ? parsed.payload.offset : parsed.headers[bridge]!.offset;
+  const ahead = place === 0 ? shape : parsed.headers[place - 1]!.next;
+  const payload: Shape = { format: ahead.format, ccsid: ahead.ccsid, encoding: ahead.encoding };
   // The RFH2 is written in the CCSID the structure before it names: the
   // payload's, if that is EBCDIC or ASCII-like, and UTF-8 otherwise — 'RFH '
   // has no business in UTF-16.
@@ -231,7 +237,7 @@ export function rewriteProperties(body: Buffer, md: Shape, properties: readonly 
   };
   const header = encodeRfh2(own, payload, 0, folders);
   const out = Buffer.concat([body.subarray(0, at), header, body.subarray(at)]);
-  return { body: out, shape: tellPrevious(out, parsed.headers, parsed.headers.length, shape, own), changed: true };
+  return { body: out, shape: tellPrevious(out, parsed.headers, place, shape, own), changed: true };
 }
 
 /**

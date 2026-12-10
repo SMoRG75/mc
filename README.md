@@ -108,13 +108,21 @@ transmission header (MQXQH) with the queue and queue manager the message is
 going to and the MQMD it was put with; a
 dead-letter header (MQDLH) with the reason the message died, spelled out, and
 the queue it was going to; an MQRFH2 with its folders as properties —
-`usr.Color  red`, `jms.Dst  queue:///APP.Q`. The Format column shows the
-chain, `DLH › RFH2 › MQSTR`; on a dead-letter queue the Data column starts
-with the reason and the destination, and on a transmission queue with where
-the message is going, `→ APP.ORDERS at QM2`. Properties are browsed as an RFH2
-whatever the queue's PROPCTL says, so none are left out. `SYSTEM.*` and
-temporary dynamic queues — programs' reply queues, mc's own among them — stay
-out of the list until `Ctrl+F` asks for them.
+`usr.Color  red`, `jms.Dst  queue:///APP.Q`; an IMS bridge header (MQIIH)
+with its LTERM override, MFS map, reply format, transaction instance and the
+transaction state, commit mode and security scope in words, the IMS data
+behind it read segment by segment; and a CICS bridge header (MQCIH), version
+1 or 2, with the return code, completion code and reason, function and abend
+code a reply carries, and the transaction, facility, link type, unit-of-work
+control, wait interval, output length and remote system a request does. The
+Format column shows the chain, `DLH › RFH2 › MQSTR`; on a dead-letter queue
+the Data column starts with the reason and the destination, on a transmission
+queue with where the message is going, `→ APP.ORDERS at QM2`, and a CICS
+bridge reply that went wrong with what did, `APPLICATION_ABEND ASRA`.
+Properties are browsed as an RFH2 whatever the queue's PROPCTL says, so none
+are left out. `SYSTEM.*` and temporary dynamic queues — programs' reply
+queues, mc's own among them — stay out of the list until `Ctrl+F` asks for
+them.
 
 A body that is JSON or XML is laid out in `F3` one member or element to a
 line, indented, however it travelled. What the RFH2's `mcd.Msd` says decides
@@ -140,11 +148,13 @@ transmission header, and with the persistence, priority, expiry, CorrelId and
 reply-to its MQMD in there kept — which is how messages stuck behind a channel
 that is down are delivered by hand. Onto a transmission queue it keeps the
 header, and a message without one is refused there: the channel would only
-send it to the dead-letter queue. A file that starts with an MQ header, as a
-message saved with `F5` does, is put with that header's format. `F8` gets
-the marked messages off the queue. A whole queue copied onto the queue list
-goes into the queue of the same name there, which has to exist: mc defines,
-deletes and empties no queues itself.
+send it to the dead-letter queue. A bridge header is no such wrapping but the
+request itself, and stays on wherever the message goes. A file that starts
+with an MQ header, as a message saved with `F5` does, is put with that
+header's format — a saved bridge request goes back as `MQIMS` or `MQCICS`.
+`F8` gets the marked messages off the queue. A whole queue copied onto the
+queue list goes into the queue of the same name there, which has to exist: mc
+defines, deletes and empties no queues itself.
 
 `F4` on a message edits its properties, one to a line as name, type and value
 (`usr.Color  string  red`, `usr.Count  i4  3`, `usr.Gone  null`). MQ has no way
@@ -155,7 +165,8 @@ persistence, remaining expiry and report options, and goes to the back of the
 queue among messages of its priority; who put it and when become you and now.
 Only the folders whose properties changed are written anew, every property
 taken away takes the RFH2 with it, and a property on a message without any
-gives it one. `Enter` on a message shows it, as `F3` does.
+gives it one — in front of an IMS or CICS bridge header, never between it and
+the data the bridge hands on. `Enter` on a message shows it, as `F3` does.
 
 A queue manager is a Zowe profile of type `mqi` in the same `zowe.config.json`,
 user and password in the credential store as for any other profile:
@@ -238,11 +249,13 @@ manager and on nothing else.
 [`scripts/mq/put-samples.mjs`](scripts/mq/put-samples.mjs) puts one message of
 each kind the pane shows differently on a queue (`DEV.QUEUE.1` unless named):
 text, EBCDIC, bytes, JSON and XML for `F3` to lay out, a body that only looks
-like JSON, properties of every type `F4` edits, a genuine dead letter — a
-confirm-on-arrival report with nowhere to go — and a message on its way to
-`QM2` through `DEV.REMOTE.1`. It connects over the channel, as
-mc does, with what `setup-wsl.sh` set up; `MQ_HOST`, `MQ_PORT`, `MQ_QMGR`,
-`MQ_CHANNEL`, `MQ_APP_USER` and `MQ_APP_PASSWORD` point it elsewhere.
+like JSON, properties of every type `F4` edits, a request to the IMS bridge
+and a CICS bridge reply that abended (built by hand, as `QM1` has neither
+behind it), a genuine dead letter — a confirm-on-arrival report with nowhere
+to go — and a message on its way to `QM2` through `DEV.REMOTE.1`. It connects
+over the channel, as mc does, with what `setup-wsl.sh` set up; `MQ_HOST`,
+`MQ_PORT`, `MQ_QMGR`, `MQ_CHANNEL`, `MQ_APP_USER` and `MQ_APP_PASSWORD` point
+it elsewhere.
 
 ```bash
 node scripts/mq/put-samples.mjs DEV.QUEUE.2

@@ -4,7 +4,8 @@
  * its way to another queue manager; the dead-letter header (MQDLH) a queue
  * manager puts on a message it could not deliver; and the rules-and-formatting
  * header (MQRFH2) that carries a message's properties — JMS ones, and any an
- * application set.
+ * application set; and the bridge headers that tell IMS (MQIIH) or CICS
+ * (MQCIH) on z/OS what to run, and carry back how it went.
  *
  * Each header says in its own Format what follows it, so they are read as a
  * chain from the MQMD's Format until a format that is no header: the payload.
@@ -19,11 +20,16 @@ import { PCF } from './pcf';
 export const FORMAT_DEAD_LETTER = 'MQDEAD';
 export const FORMAT_RFH2 = 'MQHRF2';
 export const FORMAT_XMIT = 'MQXMIT';
+export const FORMAT_IMS = 'MQIMS';
+export const FORMAT_CICS = 'MQCICS';
 const DLH_LENGTH = 172;
 /** The XQH's own 104 bytes and the version-1 MQMD of the message it carries. */
 const XQH_LENGTH = 428;
 const XQH_MD = 104;
 const RFH2_FIXED = 36;
+const IIH_LENGTH = 84;
+/** A version-1 MQCIH; version 2 adds four integers, 180 bytes in all. */
+const CIH_LENGTH_1 = 164;
 
 /** What a stretch of the message is: its format, and the CCSID and encoding it is in. */
 export interface Shape {
@@ -97,16 +103,86 @@ export interface TransmissionHeader {
   next: Shape;
 }
 
-export type Header = DeadLetterHeader | Rfh2Header | TransmissionHeader;
+/**
+ * The IMS bridge header: in front of the IMS transaction data (LLZZ
+ * segments) of a message to the IMS bridge, and of the reply IMS sends back.
+ * Its Authenticator — a RACF password or PassTicket — is not read.
+ */
+export interface ImsBridgeHeader {
+  kind: 'iih';
+  offset: number;
+  length: number;
+  /** MQIIH_* bits. */
+  flags: number;
+  /** The LTERM name IMS is to use instead of the TPIPE's, blank for none. */
+  ltermOverride: string;
+  mfsMapName: string;
+  /** The format the reply is to have. */
+  replyToFormat: string;
+  /** Which IMS conversation this is part of: sixteen zero bytes outside one. */
+  tranInstanceId: Buffer;
+  /** One character each, as IMS defines them: MQITS_*, MQICM_*, MQISS_*; blank is a value too. */
+  tranState: string;
+  commitMode: string;
+  securityScope: string;
+  next: Shape;
+}
+
+/**
+ * The CICS bridge header: in front of the COMMAREA (program link) or the
+ * 3270 data (transaction) of a message to the CICS bridge, and of the reply,
+ * where it says how the request went. Its Authenticator is not read.
+ */
+export interface CicsBridgeHeader {
+  kind: 'cih';
+  offset: number;
+  length: number;
+  version: number;
+  /** MQCIH_* bits. */
+  flags: number;
+  /** MQCRC_*: how the bridge says it went. */
+  returnCode: number;
+  /** MQCC_* and MQRC_* or MQFB_* — or, after a CICS EXEC error, EIBRESP and EIBRESP2. */
+  compCode: number;
+  reason: number;
+  /** MQCUOWC_*: where this message is in a unit of work. */
+  uowControl: number;
+  /** Milliseconds the bridge waits for the next message of the unit of work; MQCGWI_DEFAULT (-2) or MQWI_UNLIMITED (-1). */
+  getWaitInterval: number;
+  /** MQCLT_*: a program link (1) or a transaction (2). */
+  linkType: number;
+  /** How much of the COMMAREA comes back; MQCODL_AS_INPUT (-1) for as much as went in. */
+  outputDataLength: number;
+  /** The bridge facility token, eight bytes: zeros before CICS hands one out. */
+  facility: Buffer;
+  /**
+   * The MQ call that failed (`GET`, `PUT1`), read as characters; and the
+   * field as it is, which after a CICS EXEC error holds CICS's EIBFN — binary.
+   */
+  function: string;
+  functionBytes: Buffer;
+  abendCode: string;
+  replyToFormat: string;
+  remoteSysId: string;
+  remoteTransId: string;
+  transactionId: string;
+  /** Version 2 only: where in the message the bridge found an error. */
+  errorOffset?: number;
+  next: Shape;
+}
+
+export type Header = DeadLetterHeader | Rfh2Header | TransmissionHeader | ImsBridgeHeader | CicsBridgeHeader;
 
 /**
  * Where a header keeps the encoding, CCSID and format of what follows it:
  * in its own fields, or — for the transmission header — in the MQMD inside.
  */
-export const NEXT_FIELDS: Record<'dlh' | 'xqh' | 'rfh2', { encoding: number; ccsid: number; format: number }> = {
+export const NEXT_FIELDS: Record<Header['kind'], { encoding: number; ccsid: number; format: number }> = {
   dlh: { encoding: 108, ccsid: 112, format: 116 },
   xqh: { encoding: XQH_MD + 24, ccsid: XQH_MD + 28, format: XQH_MD + 32 },
   rfh2: { encoding: 12, ccsid: 16, format: 20 },
+  iih: { encoding: 12, ccsid: 16, format: 20 },
+  cih: { encoding: 12, ccsid: 16, format: 20 },
 };
 
 export interface ParsedMessage {
@@ -135,6 +211,8 @@ export function parseHeaders(data: Buffer, md: Shape): ParsedMessage {
     if (shape.format === FORMAT_DEAD_LETTER) header = readDeadLetter(reader);
     else if (shape.format === FORMAT_RFH2) header = readRfh2(reader);
     else if (shape.format === FORMAT_XMIT) header = readTransmission(reader);
+    else if (shape.format === FORMAT_IMS) header = readImsBridge(reader);
+    else if (shape.format === FORMAT_CICS) header = readCicsBridge(reader);
     else break;
     if (typeof header === 'string') {
       return { headers, payload: { ...shape, offset }, problem: header };
@@ -199,6 +277,61 @@ function readTransmission(r: Reader): TransmissionHeader | string {
   };
 }
 
+function readImsBridge(r: Reader): ImsBridgeHeader | string {
+  if (r.has(4) && !r.isStrucId(0, 'IIH ')) return 'The MQMD says an IMS bridge header follows, and none does.';
+  if (!r.has(IIH_LENGTH)) return 'The IMS bridge header is cut off here.';
+  return {
+    kind: 'iih',
+    offset: r.offset,
+    length: IIH_LENGTH,
+    flags: r.int(28),
+    ltermOverride: r.string(32, 8),
+    mfsMapName: r.string(40, 8),
+    replyToFormat: r.string(48, 8),
+    tranInstanceId: Buffer.from(r.bytes(64, 16)),
+    tranState: r.string(80, 1),
+    commitMode: r.string(81, 1),
+    securityScope: r.string(82, 1),
+    next: r.bridgeNext(),
+  };
+}
+
+function readCicsBridge(r: Reader): CicsBridgeHeader | string {
+  if (r.has(4) && !r.isStrucId(0, 'CIH ')) return 'The MQMD says a CICS bridge header follows, and none does.';
+  if (!r.has(12)) return 'The CICS bridge header is cut off here.';
+  // Version 1 is 164 bytes and version 2 is 180; the header says which.
+  const length = r.int(8);
+  if (length < CIH_LENGTH_1) {
+    return `The CICS bridge header says it is ${length} bytes long, which is shorter than its version 1.`;
+  }
+  if (!r.has(length)) return 'The CICS bridge header is cut off here.';
+  const version = r.int(4);
+  return {
+    kind: 'cih',
+    offset: r.offset,
+    length,
+    version,
+    flags: r.int(28),
+    returnCode: r.int(32),
+    compCode: r.int(36),
+    reason: r.int(40),
+    uowControl: r.int(44),
+    getWaitInterval: r.int(48),
+    linkType: r.int(52),
+    outputDataLength: r.int(56),
+    facility: Buffer.from(r.bytes(76, 8)),
+    function: r.string(84, 4),
+    functionBytes: Buffer.from(r.bytes(84, 4)),
+    abendCode: r.string(88, 4),
+    replyToFormat: r.string(108, 8),
+    remoteSysId: r.string(116, 4),
+    remoteTransId: r.string(120, 4),
+    transactionId: r.string(124, 4),
+    ...(version >= 2 && length >= CIH_LENGTH_1 + 8 ? { errorOffset: r.int(168) } : {}),
+    next: r.bridgeNext(),
+  };
+}
+
 function readRfh2(r: Reader): Rfh2Header | string {
   if (r.has(4) && !r.isStrucId(0, 'RFH ')) return 'The MQMD says an RFH2 header follows, and none does.';
   if (!r.has(RFH2_FIXED)) return 'The RFH2 header is cut off here.';
@@ -252,6 +385,24 @@ class Reader {
     return (decodeCcsid(bytes, this.shape.ccsid, this.little) ?? bytes.toString('latin1')).replace(/[\s\0]+$/, '');
   }
 
+  /**
+   * What follows a bridge header. Its Encoding and CodedCharSetId are reserved
+   * fields in IMS's and CICS's own use of it — a header the bridge writes
+   * leaves them zero, and what follows is then in the header's own encoding
+   * and CCSID. A program that chains headers the usual way fills them in, and
+   * then they are taken at their word.
+   */
+  bridgeNext(): Shape {
+    const encoding = this.int(12);
+    const ccsid = this.int(16);
+    return {
+      encoding: encoding === 0 ? this.shape.encoding : encoding,
+      // 0 and MQCCSI_INHERIT (-2) alike: the CCSID of the header itself.
+      ccsid: ccsid <= 0 ? this.shape.ccsid : ccsid,
+      format: this.string(20, 8),
+    };
+  }
+
   /** The eye-catcher, in ASCII or in EBCDIC, whatever the CCSID claims: it is the one thing every header has. */
   isStrucId(at: number, id: string): boolean {
     const bytes = this.bytes(at, 4);
@@ -264,6 +415,8 @@ const EBCDIC_IDS: Record<string, Buffer> = {
   'RFH ': Buffer.from([0xd9, 0xc6, 0xc8, 0x40]),
   'XQH ': Buffer.from([0xe7, 0xd8, 0xc8, 0x40]),
   'MD  ': Buffer.from([0xd4, 0xc4, 0x40, 0x40]),
+  'IIH ': Buffer.from([0xc9, 0xc9, 0xc8, 0x40]),
+  'CIH ': Buffer.from([0xc3, 0xc9, 0xc8, 0x40]),
 };
 
 /** One property in an RFH2 folder, by its path: `usr.Color`, `jms.Dst`. */
@@ -339,7 +492,7 @@ function unescapeXml(text: string): string {
     .replace(/&amp;/g, '&');
 }
 
-const SHORT: Record<Header['kind'], string> = { dlh: 'DLH', rfh2: 'RFH2', xqh: 'XQH' };
+const SHORT: Record<Header['kind'], string> = { dlh: 'DLH', rfh2: 'RFH2', xqh: 'XQH', iih: 'IIH', cih: 'CIH' };
 
 /** `MQDEAD › MQHRF2 › MQSTR`, short: `DLH › RFH2 › MQSTR`. What the Format column shows. */
 export function formatChain(parsed: ParsedMessage): string {

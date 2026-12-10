@@ -5,8 +5,8 @@
  */
 import { decodeCcsid, ebcdicPage } from './codepages';
 import {
-  folderProperties, formatChain, parseHeaders, type DeadLetterHeader, type Header, type ParsedMessage, type Shape,
-  type TransmissionHeader,
+  folderProperties, formatChain, parseHeaders, type CicsBridgeHeader, type DeadLetterHeader, type Header,
+  type ImsBridgeHeader, type ParsedMessage, type Shape, type TransmissionHeader,
 } from './headers';
 import { formatBody } from './formatters';
 import { PCF } from './pcf';
@@ -105,21 +105,67 @@ export function reasonText(reason: number, names?: ReasonNames): string {
  * it can be read as text, control characters as dots, and the hex of the first
  * bytes otherwise — of the payload, after any headers. A dead letter starts
  * with why it died and where it was going, which is what a dead-letter queue
- * is looked at for; a message on a transmission queue with where it is going.
+ * is looked at for; a message on a transmission queue with where it is going;
+ * and a reply from the CICS bridge with what went wrong, when something did.
  */
 export function preview(message: BrowsedMessage, width = 80, names?: ReasonNames): string {
   const parsed = parse(message, message.head);
   const payload = message.head.subarray(parsed.payload.offset);
   const dead = parsed.headers.find((h): h is DeadLetterHeader => h.kind === 'dlh');
   const sent = parsed.headers.find((h): h is TransmissionHeader => h.kind === 'xqh');
+  const cics = parsed.headers.find((h): h is CicsBridgeHeader => h.kind === 'cih');
   const prefix = dead
     ? `${(names?.(dead.reason) ?? String(dead.reason)).replace(/^MQ(RC|FB)_/, '')} → ${dead.destQueue}: `
-    : sent ? `→ ${sent.remoteQueue} at ${sent.remoteQmgr}: ` : '';
+    : sent ? `→ ${sent.remoteQueue} at ${sent.remoteQmgr}: `
+      : cics ? cicsPrefix(cics, names) : '';
   const ccsid = parsed.payload.ccsid;
   const text = bodyText(payload, parsed.payload)
+    ?? imsSegments(payload, parsed.payload)?.join(' ')
     ?? (looksPrintable(payload, ccsid) ? decodeCcsid(payload, ccsid) : undefined);
   if (text !== undefined) return (prefix + dots(text)).slice(0, width);
   return `${prefix}x'${hex(payload.subarray(0, Math.floor(width / 2)))}'`;
+}
+
+/**
+ * What a CICS bridge header puts first in the Data column: what went wrong —
+ * `APPLICATION_ABEND ASRA: `, `MQ_API_ERROR UNKNOWN_OBJECT_NAME: ` — when
+ * the bridge says something did, and nothing for a request or a good reply.
+ */
+function cicsPrefix(cics: CicsBridgeHeader, names?: ReasonNames): string {
+  if (cics.returnCode === 0 && !cics.abendCode) return '';
+  const what = cics.returnCode === 0 ? 'ABEND' : CICS_RETURN[cics.returnCode] ?? `return code ${cics.returnCode}`;
+  // The reason is an MQ reason or feedback code only after an MQ or bridge
+  // error; after a CICS EXEC error it is EIBRESP2, a number of CICS's own.
+  const reason = (cics.returnCode === MQCRC_MQ_API_ERROR || cics.returnCode === MQCRC_BRIDGE_ERROR) && cics.reason
+    ? (names?.(cics.reason) ?? String(cics.reason)).replace(/^MQ(RC|FB)_/, '')
+    : '';
+  return `${[what, cics.abendCode, reason].filter(Boolean).join(' ')}: `;
+}
+
+const MQFMT_IMS_VAR_STRING = 'MQIMSVS';
+
+/**
+ * IMS data, as the IMS bridge takes and gives it: segments of a two-byte
+ * length (LL, counting itself and ZZ), two bytes of ZZ, and the text — the
+ * transaction code first. The text of each, for the Data column, where the
+ * binary LL and ZZ would otherwise make the whole of it look like bytes. A
+ * last segment cut off where the listing stopped reading is read as far as it
+ * goes; anything else that is not segments is not read as them.
+ */
+function imsSegments(body: Uint8Array, shape: Shape): string[] | undefined {
+  if (shape.format.trim() !== MQFMT_IMS_VAR_STRING) return undefined;
+  const data = Buffer.from(body.buffer, body.byteOffset, body.length);
+  const little = littleEndian(shape.encoding);
+  const segments: string[] = [];
+  for (let at = 0; at + 4 <= data.length;) {
+    const ll = little ? data.readUInt16LE(at) : data.readUInt16BE(at);
+    if (ll < 4) return undefined;
+    const text = decodeCcsid(data.subarray(at + 4, at + ll), shape.ccsid);
+    if (text === undefined) return undefined;
+    segments.push(text);
+    at += ll;
+  }
+  return segments.length > 0 ? segments : undefined;
 }
 
 /** Mostly letters, digits and punctuation in the page its CCSID names. */
@@ -166,6 +212,48 @@ const APPL_TYPE: Record<number, string> = {
   25: 'User', 26: 'Broker', 28: 'Java', 30: 'Channel initiator', 32: 'Batch', 33: 'RRS batch',
   [-1]: 'Unknown', 0: 'No context',
 };
+
+const MQCRC_CICS_EXEC_ERROR = 1;
+const MQCRC_MQ_API_ERROR = 2;
+const MQCRC_BRIDGE_ERROR = 3;
+/** MQCRC_*, without the prefix: what the CICS bridge says of a request. */
+const CICS_RETURN: Record<number, string> = {
+  0: 'OK', 1: 'CICS_EXEC_ERROR', 2: 'MQ_API_ERROR', 3: 'BRIDGE_ERROR', 4: 'BRIDGE_ABEND', 5: 'APPLICATION_ABEND',
+  6: 'SECURITY_ERROR', 7: 'PROGRAM_NOT_AVAILABLE', 8: 'BRIDGE_TIMEOUT', 9: 'TRANSID_NOT_AVAILABLE',
+};
+const COMPLETION: Record<number, string> = { 0: 'MQCC_OK', 1: 'MQCC_WARNING', 2: 'MQCC_FAILED' };
+const CICS_FUNCTION: Record<string, string> = {
+  CONN: 'MQCONN', GET: 'MQGET', INQ: 'MQINQ', OPEN: 'MQOPEN', PUT: 'MQPUT', PUT1: 'MQPUT1',
+};
+const CICS_LINK: Record<number, string> = { 1: 'Program (DPL)', 2: 'Transaction (3270)' };
+const CICS_UOW: Record<number, string> = {
+  0x111: 'Only', 0x10000: 'Continue', 0x11: 'First', 0x10: 'Middle', 0x110: 'Last', 0x100: 'Commit', 0x1100: 'Backout',
+};
+const CICS_FLAGS: [number, string][] = [[1, 'Pass expiration'], [2, 'Reply without nulls'], [4, 'Sync on return']];
+const IMS_FLAGS: [number, string][] = [
+  [1, 'Pass expiration'], [8, 'Reply format none'], [16, 'Ignore PURG'], [32, 'CM0 request-response'],
+];
+/** MQITS_*, MQICM_*, MQISS_*: one character each, blank included. */
+const IMS_TRAN_STATE: Record<string, string> = { C: 'In conversation', '': 'Not in conversation', A: 'Architected command' };
+const IMS_COMMIT: Record<string, string> = { 0: 'Commit then send (CM0)', 1: 'Send then commit (CM1)' };
+const IMS_SECURITY: Record<string, string> = { C: 'Check', F: 'Full' };
+
+function flagNames(flags: number, known: [number, string][]): string {
+  const named = known.filter(([bit]) => flags & bit).map(([, name]) => name);
+  const rest = known.reduce((left, [bit]) => left & ~bit, flags);
+  if (rest) named.push(`x'${rest.toString(16).toUpperCase().padStart(8, '0')}'`);
+  return named.join(', ');
+}
+
+/** A one-character code by its name, or as it is, in quotes, where it has none. */
+function code(value: string, names: Record<string, string>): string {
+  return names[value] ?? `'${value}'`;
+}
+
+/** A field that is blank or all zeros reads as (none). */
+function orNone(value: string): string {
+  return value || '(none)';
+}
 
 function pairs(rows: [string, string][]): string[] {
   const width = Math.max(...rows.map(([label]) => label.length));
@@ -303,6 +391,8 @@ function renderHeader(header: Header, names?: ReasonNames): string[] {
       ]),
     ];
   }
+  if (header.kind === 'iih') return renderIms(header, next);
+  if (header.kind === 'cih') return renderCics(header, next, names);
   const lines = [
     section('Properties (MQRFH2)'),
     ...pairs([
@@ -324,4 +414,67 @@ function renderHeader(header: Header, names?: ReasonNames): string[] {
     }
   }
   return lines;
+}
+
+function renderIms(header: ImsBridgeHeader, next: (shape: Shape) => [string, string][]): string[] {
+  const instance = header.tranInstanceId.some((b) => b !== 0) ? `x'${hex(header.tranInstanceId)}'` : '(none)';
+  return [
+    section('IMS bridge header (MQIIH)'),
+    ...pairs([
+      ['LTERM override', orNone(header.ltermOverride)],
+      ['MFS map name', orNone(header.mfsMapName)],
+      ['Reply format', orNone(header.replyToFormat)],
+      ['Transaction instance', instance],
+      ['Transaction state', code(header.tranState, IMS_TRAN_STATE)],
+      ['Commit mode', code(header.commitMode, IMS_COMMIT)],
+      ['Security scope', code(header.securityScope, IMS_SECURITY)],
+      ...(header.flags ? [['Flags', flagNames(header.flags, IMS_FLAGS)] as [string, string]] : []),
+      ...next(header.next),
+    ]),
+  ];
+}
+
+function renderCics(
+  header: CicsBridgeHeader, next: (shape: Shape) => [string, string][], names?: ReasonNames,
+): string[] {
+  const rc = header.returnCode;
+  const rows: [string, string][] = [
+    ['Return code', `${CICS_RETURN[rc] ? `MQCRC_${CICS_RETURN[rc]}` : 'Unknown'} (${rc})`],
+  ];
+  if (rc === MQCRC_CICS_EXEC_ERROR) {
+    // After a CICS EXEC error these are CICS's EIBRESP and EIBRESP2, not MQ's.
+    rows.push(['EIBRESP', String(header.compCode)], ['EIBRESP2', String(header.reason)]);
+  } else {
+    if (rc !== 0 || header.compCode !== 0) {
+      const cc = header.compCode;
+      rows.push(['Completion code', COMPLETION[cc] ? `${COMPLETION[cc]} (${cc})` : String(cc)]);
+    }
+    if (header.reason !== 0) rows.push(['Reason', reasonText(header.reason, names)]);
+  }
+  const fn = header.functionBytes;
+  if (fn.some((b) => b !== 0 && b !== 0x20 && b !== 0x40)) {
+    // An MQ call's name; after a CICS EXEC error the EIBFN, which is binary
+    // and so is shown in hex.
+    rows.push(['Function', rc === MQCRC_CICS_EXEC_ERROR || !header.function
+      ? `x'${hex(fn)}'`
+      : CICS_FUNCTION[header.function] ?? header.function]);
+  }
+  if (header.abendCode) rows.push(['Abend code', header.abendCode]);
+  if (header.errorOffset) rows.push(['Error at offset', String(header.errorOffset)]);
+  rows.push(
+    ['Transaction', orNone(header.transactionId)],
+    ['Facility', header.facility.some((b) => b !== 0) ? `x'${hex(header.facility)}'` : '(none)'],
+    ['Link type', CICS_LINK[header.linkType] ?? String(header.linkType)],
+    ['UOW control', CICS_UOW[header.uowControl] ?? `x'${header.uowControl.toString(16).toUpperCase().padStart(8, '0')}'`],
+    ['Get wait interval', header.getWaitInterval === -2 ? 'As the bridge is set up'
+      : header.getWaitInterval === -1 ? 'Unlimited' : `${header.getWaitInterval.toLocaleString('en-US')} ms`],
+    ['Output data length', header.outputDataLength === -1 ? 'As input'
+      : `${header.outputDataLength.toLocaleString('en-US')} bytes`],
+  );
+  if (header.remoteSysId) rows.push(['Remote sysid', header.remoteSysId]);
+  if (header.remoteTransId) rows.push(['Remote transid', header.remoteTransId]);
+  if (header.replyToFormat) rows.push(['Reply format', header.replyToFormat]);
+  if (header.flags) rows.push(['Flags', flagNames(header.flags, CICS_FLAGS)]);
+  rows.push(['Version', String(header.version)]);
+  return [section('CICS bridge header (MQCIH)'), ...pairs([...rows, ...next(header.next)])];
 }

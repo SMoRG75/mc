@@ -1,8 +1,10 @@
 // Puts a set of sample messages on a queue of the test queue manager that
 // setup-wsl.sh made, one of each kind mc's MQ pane shows something different
 // for: plain text, EBCDIC, bytes, JSON and XML laid out by F3, a body that only
-// looks like JSON, properties of every type F4 edits, a genuine dead letter, and
-// a message on its way to QM2, held on transmission queue QM2 with its header.
+// looks like JSON, properties of every type F4 edits, a request to the IMS
+// bridge and a reply from the CICS bridge (built by hand: QM1 has neither IMS nor
+// CICS behind it), a genuine dead letter, and a message on its way to QM2, held
+// on transmission queue QM2 with its header.
 // From the repository, with the IBM MQ client installed (see the README):
 //
 //   node scripts/mq/put-samples.mjs [queue]
@@ -31,6 +33,37 @@ if (process.platform === 'win32') {
 const mq = createRequire(import.meta.url)('ibmmq');
 const { MQC } = mq;
 
+const chars = (value, length) => Buffer.from(value.padEnd(length).slice(0, length), 'latin1');
+const int = (value) => { const b = Buffer.alloc(4); b.writeInt32LE(value); return b; };
+
+/**
+ * A request to the IMS bridge in an IMS conversation: an MQIIH, 84 bytes, and
+ * one LLZZ segment holding the transaction code and its input.
+ */
+function imsRequest() {
+  const header = Buffer.concat([
+    chars('IIH', 4), int(1), int(84), int(0), int(0), chars('MQIMSVS', 8), int(0),
+    chars('LTERM1', 8), chars('', 8), chars('MQIMSVS', 8), chars('', 8),
+    Buffer.from('C3E2D8D4C1404040000000000000002A', 'hex'), chars('C', 1), chars('0', 1), chars('C', 1), chars(' ', 1),
+  ]);
+  const segment = Buffer.from('IVTCV DISPLAY LAST1', 'latin1');
+  const ll = Buffer.alloc(4);
+  ll.writeUInt16LE(segment.length + 4);
+  return Buffer.concat([header, ll, segment]);
+}
+
+/** What the CICS bridge sends back for a program link whose program abended ASRA: an MQCIH, version 2, and the COMMAREA. */
+function cicsAbend() {
+  const header = Buffer.concat([
+    chars('CIH', 4), int(2), int(180), int(0), int(0), chars('', 8), int(0),
+    int(5), int(2), int(0), int(0x111), int(-2), int(1), int(-1), int(0), int(0), int(0), int(0x1100),
+    Buffer.from('00000001ABCD0001', 'hex'), chars('', 4), chars('ASRA', 4), chars('', 8), chars('', 8),
+    chars('', 8), chars('', 4), chars('', 4), chars('ORD1', 4), chars('', 4), chars('', 4), chars('', 4),
+    chars('', 4), chars('', 4), chars('', 8), chars('', 8), int(0), int(0), int(0), int(0),
+  ]);
+  return Buffer.concat([header, Buffer.from('ORDPROG order 1008 not priced', 'latin1')]);
+}
+
 /** A sample: its body, and how it is put. `properties` are set through a message handle. */
 const samples = [
   { label: 'plain text', body: 'Hello from put-samples — æøå\nsecond line' },
@@ -57,6 +90,8 @@ const samples = [
       Color: 'red', Count: 3, Express: true, Token: Buffer.from('CAFE', 'hex'), Gone: null, 'myapp.Region': 'EMEA',
     },
   },
+  { label: 'a request to the IMS bridge (MQIIH)', body: imsRequest(), format: 'MQIMS' },
+  { label: 'a reply from the CICS bridge, abended ASRA (MQCIH)', body: cicsAbend(), format: 'MQCICS' },
 ];
 
 const connect = () => new Promise((resolve, reject) => {
