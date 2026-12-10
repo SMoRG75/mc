@@ -119,7 +119,7 @@ function browsed(body: Buffer, shape: Shape): BrowsedMessage {
 }
 
 function page(body: Buffer, shape: Shape, layout = true): string {
-  return renderMessage({ qmgr: 'QM1', queue: 'SYSTEM.ADMIN.PERFM.EVENT' }, browsed(body, shape), body, reasons, layout, names);
+  return renderMessage({ qmgr: 'QM1', queue: 'SYSTEM.ADMIN.PERFM.EVENT' }, browsed(body, shape), body, reasons, { layout, constants: names });
 }
 
 test('a queue-full event from QM1 says what happened and to what, and F3 names every parameter', () => {

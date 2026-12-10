@@ -3,7 +3,9 @@ import { Readable } from 'node:stream';
 import assert from 'node:assert/strict';
 import { describeMqError, mqProfile, type MqProfile } from '../src/mq/client';
 import { decodeCcsid } from '../src/mq/codepages';
-import { hexDump, preview, putTimestamp, renderMessage, type BrowsedMessage, type MessageDescriptor } from '../src/mq/message';
+import {
+  hexDump, preview, putTime, putTimestamp, renderMessage, zoneNow, type BrowsedMessage, type MessageDescriptor,
+} from '../src/mq/message';
 import { decodeMessage, encodeCommand, PCF } from '../src/mq/pcf';
 import { inquiryName, matches, queueFromPcf, renderQueue } from '../src/mq/queues';
 import { MqProvider, parseLocation, toPath } from '../src/providers/mqProvider';
@@ -167,6 +169,56 @@ function browsed(body: Buffer, patch: Partial<MessageDescriptor> = {}): BrowsedM
 test('the put time reads as a date and a time', () => {
   assert.equal(putTimestamp(md()), '2026-12-06 13:45:12.34');
   assert.equal(putTimestamp(md({ putDate: '        ' })), '');
+});
+
+test('a put time is shown in the zone asked for, summer time and all, with the zone\'s short name', () => {
+  // QM1 writes UTC; Copenhagen is an hour ahead in winter, two in summer.
+  assert.deepEqual(putTime('20261206', '13451234', 'Europe/Copenhagen'), { text: '2026-12-06 14:45:12.34', zone: 'CET' });
+  assert.deepEqual(putTime('20260701', '13451234', 'Europe/Copenhagen'), { text: '2026-07-01 15:45:12.34', zone: 'CEST' });
+  // The night summer time begins, and the night a year ends.
+  assert.deepEqual(putTime('20260329', '00300000', 'Europe/Copenhagen'), { text: '2026-03-29 01:30:00.00', zone: 'CET' });
+  assert.deepEqual(putTime('20260329', '01300000', 'Europe/Copenhagen'), { text: '2026-03-29 03:30:00.00', zone: 'CEST' });
+  assert.deepEqual(putTime('20261231', '233000', 'Europe/Copenhagen'), { text: '2027-01-01 00:30:00', zone: 'CET' });
+  // Each English names its own zones; one with none gets its offset.
+  assert.deepEqual(putTime('20261206', '13451234', 'America/New_York'), { text: '2026-12-06 08:45:12.34', zone: 'EST' });
+  assert.deepEqual(putTime('20261206', '13451234', 'Asia/Kolkata'), { text: '2026-12-06 19:15:12.34', zone: 'GMT+5:30' });
+  // UTC as it was written, and a zone that is no zone taken as UTC.
+  assert.deepEqual(putTime('20261206', '13451234', 'UTC'), { text: '2026-12-06 13:45:12.34', zone: 'UTC' });
+  assert.deepEqual(putTime('20261206', '13451234', 'Not/AZone'), { text: '2026-12-06 13:45:12.34', zone: 'UTC' });
+  assert.equal(putTime('        ', '13451234', 'Europe/Copenhagen'), undefined);
+  assert.equal(zoneNow('Europe/Copenhagen', new Date(Date.UTC(2026, 6, 1))), 'CEST');
+  assert.equal(zoneNow('Not/AZone'), 'UTC');
+});
+
+test('F3 shows the put time in the zone asked for, UTC unless asked', () => {
+  const body = Buffer.from('Hello', 'utf8');
+  assert.match(renderMessage({ qmgr: 'QM1', queue: 'Q' }, browsed(body), body), /^Put\s+2026-12-06 13:45:12\.34 UTC$/m);
+  const local = renderMessage({ qmgr: 'QM1', queue: 'Q' }, browsed(body), body, undefined, { timeZone: 'Europe/Copenhagen' });
+  assert.match(local, /^Put\s+2026-12-06 14:45:12\.34 CET$/m);
+  const blank = renderMessage({ qmgr: 'QM1', queue: 'Q' }, browsed(body, { putDate: '' }), body);
+  assert.match(blank, /^Put\s+\(unknown\)$/m);
+});
+
+test('the Put column names its zone; a message from the other half of the year says its own', async () => {
+  const winter = browsed(Buffer.from('in January'), { putDate: '20260115', putTime: '12000000' });
+  const summer = { ...browsed(Buffer.from('in July'), { putDate: '20260715', putTime: '12000000' }), position: 2 };
+  const connections = {
+    run: (_profile: string, use: (c: unknown) => unknown) => use({
+      browse: async () => ({ messages: [winter, summer], more: false }),
+      info: { name: 'QM1' },
+    }),
+  } as unknown as MqConnections;
+  const provider = new MqProvider(connections, {
+    pageSize: () => 100, binaryExtensions: () => [], timeZone: () => 'Europe/Copenhagen',
+  });
+  const listing = await provider.list({ kind: 'mq', profile: 'qm1', path: 'queue=DEV.QUEUE.1' }, new AbortController().signal);
+  const title = listing.columns?.find((c) => c.id === 'put')?.title;
+  const now = zoneNow('Europe/Copenhagen');
+  assert.equal(title, `Put (${now})`);
+  const [january, july] = listing.entries.map((e) => e.dto.cells?.put);
+  // Whichever half of the year this runs in, the other half's message says so.
+  assert.equal(january, now === 'CET' ? '2026-01-15 13:00:00.00' : '2026-01-15 13:00:00.00 CET');
+  assert.equal(july, now === 'CEST' ? '2026-07-15 14:00:00.00' : '2026-07-15 14:00:00.00 CEST');
 });
 
 test('a text message shows as text, in the list and in F3', () => {

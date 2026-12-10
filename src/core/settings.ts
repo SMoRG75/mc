@@ -46,6 +46,7 @@ export const settings = {
   pageSize: (): number => settings.get('list.pageSize', 1000),
   binaryExtensions: (): readonly string[] => settings.get('transfer.binaryExtensions', []),
   mqFormatBodies: (): boolean => settings.get('mq.formatBodies', true),
+  mqTimeZone: (): string => settings.get('mq.timeZone', 'local'),
   concurrency: (): number => settings.get('transfer.concurrency', 3),
   confirmDelete: (): boolean => settings.get('confirmDelete', true),
   skipDialog: (): boolean => settings.get('transfer.skipDialog', false),

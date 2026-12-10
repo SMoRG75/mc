@@ -44,6 +44,7 @@ export function activate(context: vscode.ExtensionContext): void {
     pageSize: settings.pageSize,
     binaryExtensions: settings.binaryExtensions,
     formatBodies: settings.mqFormatBodies,
+    timeZone: settings.mqTimeZone,
   }));
 
   const bridge = EditorBridge.register(context, providers, settings.transferDefaults, {

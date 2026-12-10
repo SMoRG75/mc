@@ -103,6 +103,13 @@ when the MQMD says `MQSTR` in a CCSID mc can read and in hex otherwise;
 `Shift+F3` shows the body decoded as EBCDIC. `F3` on a queue shows its
 attributes.
 
+Put times are shown in this machine's time zone, its name in the Put column's
+title — `Put (CET)` — and beside every time in `F3`; a message put in the other
+half of the year says its own, `CEST`, as summer time is that of each moment.
+The queue manager writes them in UTC on every platform; `mc.mq.timeZone: UTC`
+shows them as written, and an IANA name such as `America/New_York` shows them
+in that zone.
+
 Headers at the front of a body are read and shown for what they are: a
 transmission header (MQXQH) with the queue and queue manager the message is
 going to and the MQMD it was put with; a

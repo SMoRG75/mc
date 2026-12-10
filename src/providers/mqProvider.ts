@@ -7,7 +7,7 @@ import { constantName, reasonName, type MqConnections, type PutDescriptor } from
 import { attachDescriptor, descriptorOf, envelopesOf, formatOfBytes, unwrap } from '../mq/envelope';
 import { NATIVE_ENCODING, PCF } from '../mq/pcf';
 import { parseProperties, renderProperties, rewriteProperties } from '../mq/properties';
-import { formatOf, hex, parse, preview, putTimestamp, renderMessage, type BrowsedMessage } from '../mq/message';
+import { formatOf, hex, parse, preview, putTime, renderMessage, zoneNow, type BrowsedMessage } from '../mq/message';
 import {
   browsable, inquiryName, isHidden, matches, queueTypeName, renderQueue, type QueueInfo,
 } from '../mq/queues';
@@ -33,13 +33,25 @@ const QUEUE_COLUMNS: ColumnDef[] = [
 
 const MESSAGE_COLUMNS: ColumnDef[] = [
   { id: 'name', title: '#', width: 7, align: 'right' },
-  { id: 'put', title: 'Put (UTC)', width: 20 },
+  { id: 'put', title: 'Put', width: 20 },
   { id: 'format', title: 'Format', width: 14 },
   { id: 'length', title: 'Length', width: 9, align: 'right' },
   { id: 'user', title: 'User', width: 9 },
   { id: 'appl', title: 'Application', width: 16 },
   { id: 'data', title: 'Data', width: 40 },
 ];
+
+/** The message columns, the Put column's title naming the zone its times are in. */
+function messageColumns(zone: string): ColumnDef[] {
+  return MESSAGE_COLUMNS.map((c) => (c.id === 'put' ? { ...c, title: `Put (${zone})` } : c));
+}
+
+/** A message's put time in the listing's zone; its own zone's name beside it where that is not the column's. */
+function shownPut(message: BrowsedMessage, timeZone: string, zone: string): string {
+  const shown = putTime(message.md.putDate, message.md.putTime, timeZone);
+  if (!shown) return '';
+  return shown.zone === zone ? shown.text : `${shown.text} ${shown.zone}`;
+}
 
 /**
  * Bytes read of each message for the listing: enough for the Data column to
@@ -74,6 +86,8 @@ export class MqProvider implements PaneProvider {
       binaryExtensions: () => readonly string[];
       /** `mc.mq.formatBodies`: whether F3 lays out JSON and XML bodies. */
       formatBodies?: () => boolean;
+      /** `mc.mq.timeZone`: where put times are shown — `local`, `UTC`, or an IANA name. UTC when not given. */
+      timeZone?: () => string;
     },
   ) {}
 
@@ -197,6 +211,10 @@ export class MqProvider implements PaneProvider {
       qmgr: c.info.name,
     }), signal);
 
+    // The column says the zone's name now; a message put in the other half of
+    // the year says its own — CEST in a CET listing — beside its time.
+    const timeZone = this.settings.timeZone?.() ?? 'UTC';
+    const zone = zoneNow(timeZone);
     const seen = new Map<string, number>();
     const counts = new Map<string, number>();
     for (const message of messages) {
@@ -220,7 +238,7 @@ export class MqProvider implements PaneProvider {
           attention: message.md.backoutCount > 0,
           cells: {
             name: String(message.position),
-            put: putTimestamp(message.md),
+            put: shownPut(message, timeZone, zone),
             format: formatOf(message),
             length: message.length.toLocaleString('en-US'),
             user: message.md.userId.trim(),
@@ -233,7 +251,7 @@ export class MqProvider implements PaneProvider {
 
     return {
       title: `${qmgr} · ${queue}`,
-      columns: MESSAGE_COLUMNS,
+      columns: messageColumns(zone),
       entries,
       status: `${messages.length.toLocaleString('en-US')}${more ? '+' : ''} message${messages.length === 1 ? '' : 's'}`
         + ` · ${bytes.toLocaleString('en-US')} bytes`,
@@ -304,8 +322,8 @@ export class MqProvider implements PaneProvider {
     const { body, qmgr } = await this.body(loc, ref, signal);
     if (options.mode === 'binary') return body;
     return Buffer.from(renderMessage(
-      { qmgr, queue: ref.queue }, ref.message, body, reasonName, this.settings.formatBodies?.() ?? true,
-      constantName,
+      { qmgr, queue: ref.queue }, ref.message, body, reasonName,
+      { layout: this.settings.formatBodies?.() ?? true, constants: constantName, timeZone: this.settings.timeZone?.() ?? 'UTC' },
     ), 'utf8');
   }
 

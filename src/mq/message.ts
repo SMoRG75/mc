@@ -59,13 +59,87 @@ export interface BrowsedMessage {
 
 const MQFMT_STRING = 'MQSTR';
 
-/** `2026-12-06 13:45:12.34`, or empty when the queue manager left it blank. */
+/** `2026-12-06 13:45:12.34` in UTC, as the queue manager wrote it, or empty when it left it blank. */
 export function putTimestamp(md: MessageDescriptor): string {
-  const d = md.putDate.trim();
-  const t = md.putTime.trim();
-  if (d.length !== 8 || t.length < 6) return '';
+  return putTime(md.putDate, md.putTime)?.text ?? '';
+}
+
+/** A put time shown in a time zone, and that zone's short name at that moment. */
+export interface ZonedTime {
+  /** `2026-12-06 14:45:12.34` */
+  text: string;
+  /** `CET`, `CEST`, `EST`, `UTC` — or `GMT+5:30` where the zone has no short name. */
+  zone: string;
+}
+
+/**
+ * A put date and time as the queue manager wrote them — `YYYYMMDD` and
+ * `HHMMSSTH`, always in UTC, whatever the platform — shown in `timeZone`:
+ * `local` for this machine's own, `UTC`, or an IANA name such as
+ * `Europe/Copenhagen`. Summer time is that of the moment itself, so a message
+ * put in July reads CEST in December too. Undefined when the queue manager
+ * left them blank; a zone that is no zone is taken as UTC.
+ */
+export function putTime(putDate: string, time: string, timeZone = 'UTC'): ZonedTime | undefined {
+  const d = putDate.trim();
+  const t = time.trim();
+  if (d.length !== 8 || t.length < 6 || !/^\d+$/.test(d + t)) return undefined;
   const hundredths = t.length >= 8 ? `.${t.slice(6, 8)}` : '';
-  return `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)} ${t.slice(0, 2)}:${t.slice(2, 4)}:${t.slice(4, 6)}${hundredths}`;
+  const at = new Date(Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8), +t.slice(0, 2), +t.slice(2, 4), +t.slice(4, 6)));
+  const zone = zoneFormat(timeZone);
+  if (!zone) {
+    return {
+      text: `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)} ${t.slice(0, 2)}:${t.slice(2, 4)}:${t.slice(4, 6)}${hundredths}`,
+      zone: 'UTC',
+    };
+  }
+  const part = (type: Intl.DateTimeFormatPartTypes): string =>
+    zone.digits.formatToParts(at).find((p) => p.type === type)?.value ?? '';
+  return {
+    text: `${part('year')}-${part('month')}-${part('day')} ${part('hour')}:${part('minute')}:${part('second')}${hundredths}`,
+    zone: zoneName(zone, at),
+  };
+}
+
+/** The short name of `timeZone` now: what the Put column's title says. */
+export function zoneNow(timeZone = 'UTC', now = new Date()): string {
+  const zone = zoneFormat(timeZone);
+  return zone ? zoneName(zone, now) : 'UTC';
+}
+
+interface ZoneFormat {
+  digits: Intl.DateTimeFormat;
+  /** One per English, as each names only its own zones: en-GB has CET, en-US has EST. */
+  names: Intl.DateTimeFormat[];
+}
+
+/** Made once per zone: a listing formats thousands of times. Undefined for UTC, and for a zone that is not one. */
+const zones = new Map<string, ZoneFormat | undefined>();
+
+function zoneFormat(timeZone: string): ZoneFormat | undefined {
+  if (zones.has(timeZone)) return zones.get(timeZone);
+  let format: ZoneFormat | undefined;
+  if (timeZone.toUpperCase() !== 'UTC') {
+    const tz = timeZone === 'local' ? undefined : timeZone;
+    try {
+      format = {
+        digits: new Intl.DateTimeFormat('en-GB', {
+          timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+          hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+        }),
+        names: ['en-GB', 'en-US'].map((locale) => new Intl.DateTimeFormat(locale, { timeZone: tz, timeZoneName: 'short' })),
+      };
+    } catch {
+      format = undefined; // RangeError: not a time zone. UTC it is.
+    }
+  }
+  zones.set(timeZone, format);
+  return format;
+}
+
+function zoneName(zone: ZoneFormat, at: Date): string {
+  const names = zone.names.map((f) => f.formatToParts(at).find((p) => p.type === 'timeZoneName')?.value ?? '');
+  return names.find((name) => name && !/^GMT[+-]/.test(name)) ?? names[1] ?? names[0] ?? 'UTC';
 }
 
 export function hex(bytes: Uint8Array): string {
@@ -266,18 +340,30 @@ function pairs(rows: [string, string][]): string[] {
   return rows.map(([label, value]) => `${label.padEnd(width)}  ${value}`);
 }
 
+/** How F3 shows a message, by the settings and what the provider can name. */
+export interface MessageView {
+  /** `mc.mq.formatBodies`: JSON, XML and PCF laid out. On unless said otherwise. */
+  layout?: boolean;
+  /** The names of MQ's constants, for PCF. */
+  constants?: ConstantNames;
+  /** `mc.mq.timeZone`: where put times are shown. UTC unless said otherwise. */
+  timeZone?: string;
+}
+
 /**
  * What F3 shows: the descriptor, then the body — as text when the MQMD says it
  * is text in a CCSID that can be read, in hex otherwise. Text that is JSON or
  * XML is laid out one element to a line, and a PCF message — an event, say —
  * one parameter to a line by name, unless `layout` is off
  * (`mc.mq.formatBodies`); a body cut short is never laid out, since what is
- * missing would make it look broken when it is not.
+ * missing would make it look broken when it is not. Put times are in the
+ * view's time zone, its name beside each.
  */
 export function renderMessage(
   where: { qmgr: string; queue: string }, message: BrowsedMessage, body: Buffer, names?: ReasonNames,
-  layout = true, constants?: ConstantNames,
+  view: MessageView = {},
 ): string {
+  const { layout = true, constants, timeZone = 'UTC' } = view;
   const { md } = message;
   const reply = md.replyToQ.trim()
     ? `${md.replyToQ.trim()}${md.replyToQMgr.trim() ? ` at ${md.replyToQMgr.trim()}` : ''}`
@@ -294,7 +380,7 @@ export function renderMessage(
     ['Type', MSG_TYPE[md.msgType] ?? String(md.msgType)],
     ['Persistence', PERSISTENCE[md.persistence] ?? String(md.persistence)],
     ['Priority', String(md.priority)],
-    ['Put', `${putTimestamp(md)} UTC`],
+    ['Put', shownTime(md.putDate, md.putTime, timeZone)],
     ['Put by', [md.userId.trim(), md.putApplName.trim() && `'${md.putApplName.trim()}'`,
       APPL_TYPE[md.putApplType] && `(${APPL_TYPE[md.putApplType]})`].filter(Boolean).join(' ')],
     ['Expiry', md.expiry < 0 ? 'Unlimited' : `${(md.expiry / 10).toLocaleString('en-US')} s`],
@@ -326,7 +412,7 @@ export function renderMessage(
     : [];
   return [
     ...pairs(rows),
-    ...parsed.headers.flatMap((header) => ['', ...renderHeader(header, names)]),
+    ...parsed.headers.flatMap((header) => ['', ...renderHeader(header, names, timeZone)]),
     ...(parsed.problem ? ['', parsed.problem] : []),
     '',
     `${'─'.repeat(20)} ${title}${described} ${'─'.repeat(20)}`,
@@ -360,14 +446,19 @@ function section(title: string): string {
   return `${'─'.repeat(20)} ${title} ${'─'.repeat(20)}`;
 }
 
-function renderHeader(header: Header, names?: ReasonNames): string[] {
+/** `2026-12-06 14:45:12.34 CET`, or (unknown) where the queue manager left it blank. */
+function shownTime(date: string, time: string, timeZone: string): string {
+  const shown = putTime(date, time, timeZone);
+  return shown ? `${shown.text} ${shown.zone}` : '(unknown)';
+}
+
+function renderHeader(header: Header, names: ReasonNames | undefined, timeZone: string): string[] {
   const next = (shape: Shape): [string, string][] => [
     ['Format', shape.format.trim() || '(none)'],
     ['CCSID', String(shape.ccsid)],
     ['Encoding', `${shape.encoding} (integers ${littleEndian(shape.encoding) ? 'little' : 'big'}-endian)`],
   ];
   if (header.kind === 'dlh') {
-    const put = putTimestamp({ putDate: header.putDate, putTime: header.putTime } as MessageDescriptor);
     return [
       section('Dead-letter header (MQDLH)'),
       ...pairs([
@@ -375,7 +466,7 @@ function renderHeader(header: Header, names?: ReasonNames): string[] {
         ['Was going to', `${header.destQueue}${header.destQmgr ? ` at ${header.destQmgr}` : ''}`],
         ['Put here by', [header.putApplName && `'${header.putApplName}'`,
           APPL_TYPE[header.putApplType] && `(${APPL_TYPE[header.putApplType]})`].filter(Boolean).join(' ') || '(unknown)'],
-        ['Put here', put ? `${put} UTC` : '(unknown)'],
+        ['Put here', shownTime(header.putDate, header.putTime, timeZone)],
         ...next(header.next),
       ]),
     ];
@@ -385,7 +476,6 @@ function renderHeader(header: Header, names?: ReasonNames): string[] {
     // other end gives it back: the one on the transmission queue is a copy the
     // queue manager made for the journey.
     const o = header.original;
-    const put = putTimestamp({ putDate: o.putDate, putTime: o.putTime } as MessageDescriptor);
     const reply = o.replyToQ ? `${o.replyToQ}${o.replyToQMgr ? ` at ${o.replyToQMgr}` : ''}` : '';
     return [
       section('Transmission header (MQXQH)'),
@@ -396,7 +486,7 @@ function renderHeader(header: Header, names?: ReasonNames): string[] {
         ['Type', MSG_TYPE[o.msgType] ?? String(o.msgType)],
         ['Persistence', PERSISTENCE[o.persistence] ?? String(o.persistence)],
         ['Priority', String(o.priority)],
-        ['Put', put ? `${put} UTC` : '(unknown)'],
+        ['Put', shownTime(o.putDate, o.putTime, timeZone)],
         ['Put by', [o.userId && o.userId, o.putApplName && `'${o.putApplName}'`,
           APPL_TYPE[o.putApplType] && `(${APPL_TYPE[o.putApplType]})`].filter(Boolean).join(' ') || '(unknown)'],
         ['Expiry', o.expiry < 0 ? 'Unlimited' : `${(o.expiry / 10).toLocaleString('en-US')} s`],

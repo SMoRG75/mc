@@ -119,7 +119,7 @@ test('F3 lays out a JSON body and says so — unless asked not to, or the body w
   assert.match(page, /Body, laid out as JSON/);
   assert.ok(page.endsWith('{\n  "order": 42\n}'));
 
-  const raw = renderMessage(where, message, body, undefined, false);
+  const raw = renderMessage(where, message, body, undefined, { layout: false });
   assert.doesNotMatch(raw, /laid out/);
   assert.ok(raw.endsWith('{"order":42}'));
 

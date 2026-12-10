@@ -460,6 +460,11 @@
           "default": true,
           "description": "F3 on an MQ message lays out a body that is JSON or XML one element to a line, indented. Only the view changes: F5 copies the bytes as they are on the queue."
         },
+        "mc.mq.timeZone": {
+          "type": "string",
+          "default": "local",
+          "markdownDescription": "The time zone the MQ pane's Put column and `F3` show put times in. `local` is this machine's own; `UTC` is what the queue manager writes in every message's MQMD, whatever its platform; or an IANA name such as `Europe/Copenhagen` or `America/New_York`. Summer time is that of each message's own moment, and the zone's short name — `CET`, `CEST` — is shown beside it. A name that is no time zone is taken as `UTC`."
+        },
         "mc.list.pageSize": {
           "type": "number",
           "default": 1000,
