@@ -1,8 +1,9 @@
 /**
  * Programmable Command Format: how a queue manager is asked what queues it
- * has. A PCF message is an MQCFH header followed by parameters, every field a
- * four-byte integer in the message's encoding and every string blank-padded in
- * its CCSID.
+ * has, and how it reports events, statistics and command replies on its own
+ * queues. A PCF message is an MQCFH header followed by parameters, every field
+ * a four-byte integer in the message's encoding and every string blank-padded
+ * in its CCSID.
  *
  * `ibmmq` carries the constants but nothing that builds or reads these
  * messages, so they are done here — by hand, and with no `ibmmq` in sight, so
@@ -24,6 +25,9 @@ export const PCF = {
   MQCFT_XR_ITEM: 18,
   MQCFT_XR_SUMMARY: 19,
   MQCFT_GROUP: 20,
+  MQCFT_EVENT: 7,
+  MQCFT_STATISTICS: 21,
+  MQCFT_ACCOUNTING: 22,
   MQCFT_INTEGER64: 23,
   MQCFT_INTEGER64_LIST: 25,
   MQCFH_STRUC_LENGTH: 36,
@@ -38,6 +42,24 @@ export const PCF = {
   MQCA_REMOTE_Q_NAME: 2018,
   MQCA_REMOTE_Q_MGR_NAME: 2017,
   MQCA_XMIT_Q_NAME: 2024,
+  MQCA_Q_MGR_NAME: 2015,
+  MQCA_PROCESS_NAME: 2012,
+  MQCA_NAMELIST_NAME: 2010,
+  MQCA_AUTH_INFO_NAME: 2045,
+  MQCA_SERVICE_NAME: 2077,
+  MQCA_CLUSTER_NAME: 2029,
+  MQCA_TOPIC_NAME: 2092,
+  MQCACH_CHANNEL_NAME: 3501,
+  MQCACH_LISTENER_NAME: 3554,
+  MQCACF_SUB_NAME: 3152,
+  MQCACF_APPL_NAME: 3024,
+  MQCACF_EVENT_USER_ID: 3045,
+  MQCAMO_START_DATE: 2711,
+  MQCAMO_START_TIME: 2712,
+  MQCAMO_END_TIME: 2708,
+  MQIACF_COMMAND: 1021,
+  MQIAMO_OBJECT_COUNT: 732,
+  MQRC_CONFIG_CHANGE_OBJECT: 2368,
   MQIA_Q_TYPE: 20,
   MQIA_CURRENT_Q_DEPTH: 3,
   MQIA_MAX_Q_DEPTH: 15,
@@ -129,93 +151,191 @@ export function encodeCommand(command: number, params: readonly PcfParam[]): Buf
   return Buffer.concat(parts);
 }
 
+/** One parameter as it stands in a PCF message: a group holds the ones that follow it. */
+export interface PcfParameter {
+  /** MQCFT_*: integer, string, list, group … */
+  type: number;
+  /** MQCA_*, MQIA_*, MQGACF_* … */
+  parameter: number;
+  /** A type this does not know: its bytes, as they are. */
+  value: number | bigint | string | number[] | bigint[] | string[] | Buffer | PcfParameter[];
+}
+
+/** A PCF message read in order, as far as it goes. */
+export interface PcfBody {
+  /** MQCFT_*: command, response, event, statistics … */
+  type: number;
+  version: number;
+  command: number;
+  msgSeqNumber: number;
+  control: number;
+  compCode: number;
+  reason: number;
+  /** How many parameters the header says there are, groups counting as one. */
+  count: number;
+  parameters: PcfParameter[];
+  /** Why the parameters stop short of the header's count, when they do: cut off, or one that does not fit. */
+  problem?: string;
+  /** The message simply ends before its last parameter — as the start a listing reads does. */
+  short?: boolean;
+  /** Where reading stopped. */
+  end: number;
+}
+
+/**
+ * A PCF message read parameter by parameter in the order it has them —
+ * which `decodeMessage`'s map does not keep, nor a group that comes twice —
+ * in the encoding and CCSID its MQMD says it is in. Undefined for one too
+ * short for its header, or whose header is no MQCFH; one cut off or broken
+ * further on is read up to there, and says so.
+ */
+export function readPcf(data: Buffer, encoding: number, ccsid: number): PcfBody | undefined {
+  if (data.length < PCF.MQCFH_STRUC_LENGTH) return undefined;
+  const reader = new Reader(data, (encoding & PCF.MQENC_INTEGER_MASK) !== PCF.MQENC_INTEGER_NORMAL, ccsid);
+  const version = reader.int(8);
+  // Every version of the MQCFH is 36 bytes; anything else is not one.
+  if (reader.int(4) !== PCF.MQCFH_STRUC_LENGTH || version < 1 || version > 3) return undefined;
+  const count = reader.int(32);
+  reader.at = PCF.MQCFH_STRUC_LENGTH;
+  const parameters: PcfParameter[] = [];
+  const problem = readParams(reader, count, parameters);
+  const short = problem !== undefined && problem.startsWith(ENDS);
+  return {
+    type: reader.int(0),
+    version,
+    command: reader.int(12),
+    msgSeqNumber: reader.int(16),
+    control: reader.int(20),
+    compCode: reader.int(24),
+    reason: reader.int(28),
+    count,
+    parameters,
+    end: reader.at,
+    ...(problem ? { problem } : {}),
+    ...(short ? { short } : {}),
+  };
+}
+
 /**
  * A PCF message as it came back, read in the encoding and CCSID its MQMD says
  * it is in. Conversion on the way back is asked for, but a queue manager that
  * could not convert sends it as it was, and that has to read just as well.
  */
 export function decodeMessage(data: Buffer, encoding: number, ccsid: number): PcfMessage {
-  const reader = new Reader(data, (encoding & PCF.MQENC_INTEGER_MASK) !== PCF.MQENC_INTEGER_NORMAL, ccsid);
-  if (data.length < PCF.MQCFH_STRUC_LENGTH) {
-    throw new Error(`A PCF reply of ${data.length} bytes is shorter than its header.`);
-  }
-  const type = reader.int(0);
-  const strucLength = reader.int(4);
-  const message: PcfMessage = {
-    type,
-    command: reader.int(12),
-    msgSeqNumber: reader.int(16),
-    control: reader.int(20),
-    compCode: reader.int(24),
-    reason: reader.int(28),
-    params: new Map(),
+  const body = readPcf(data, encoding, ccsid);
+  if (!body) throw new Error(`A PCF reply of ${data.length} bytes does not start with a PCF header.`);
+  // A reply that ends before the count its header gives is read as far as it
+  // goes, as it always was; a parameter that does not fit is an error.
+  if (body.problem && !body.short) throw new Error(body.problem);
+  return {
+    type: body.type,
+    command: body.command,
+    msgSeqNumber: body.msgSeqNumber,
+    control: body.control,
+    compCode: body.compCode,
+    reason: body.reason,
+    params: byParameter(body.parameters),
   };
-  const count = reader.int(32);
-  reader.at = strucLength;
-  readParams(reader, count, message.params);
-  return message;
 }
 
-function readParams(reader: Reader, count: number, into: Map<number, PcfValue>): void {
-  for (let n = 0; n < count && reader.at + 8 <= reader.data.length; n++) {
+/** Parameters by their id, the last of a name winning; types this does not know left out. */
+function byParameter(parameters: readonly PcfParameter[]): Map<number, PcfValue> {
+  const params = new Map<number, PcfValue>();
+  for (const p of parameters) {
+    if (p.type === PCF.MQCFT_GROUP) {
+      params.set(p.parameter, { group: p.parameter, params: byParameter(p.value as PcfParameter[]) });
+    } else if (KNOWN.has(p.type)) {
+      params.set(p.parameter, p.value as PcfValue);
+    }
+  }
+  return params;
+}
+
+const KNOWN = new Set<number>([
+  PCF.MQCFT_INTEGER, PCF.MQCFT_INTEGER64, PCF.MQCFT_STRING, PCF.MQCFT_INTEGER_LIST, PCF.MQCFT_INTEGER64_LIST,
+  PCF.MQCFT_STRING_LIST, PCF.MQCFT_BYTE_STRING, PCF.MQCFT_GROUP,
+]);
+
+/** Reads `count` parameters into `into`; what stopped it short, if anything did. */
+function readParams(reader: Reader, count: number, into: PcfParameter[]): string | undefined {
+  for (let n = 0; n < count; n++) {
     const start = reader.at;
+    if (start + 12 > reader.data.length) {
+      return `${ENDS} ${start}, ${count - n} of its parameters short.`;
+    }
     const type = reader.int(start);
     const length = reader.int(start + 4);
     const parameter = reader.int(start + 8);
     if (length < 12 || start + length > reader.data.length) {
-      throw new Error(`A PCF parameter at offset ${start} says it is ${length} bytes long, which does not fit.`);
+      return `A PCF parameter at offset ${start} says it is ${length} bytes long, which does not fit.`;
     }
     reader.at = start + length;
-    switch (type) {
-      case PCF.MQCFT_INTEGER:
-        into.set(parameter, reader.int(start + 12));
-        break;
-      case PCF.MQCFT_INTEGER64:
-        into.set(parameter, reader.int64(start + 16));
-        break;
-      case PCF.MQCFT_STRING: {
-        const ccsid = reader.int(start + 12);
-        const stringLength = reader.int(start + 16);
-        into.set(parameter, reader.string(start + 20, stringLength, ccsid));
-        break;
-      }
-      case PCF.MQCFT_INTEGER_LIST: {
-        const items = reader.int(start + 12);
-        into.set(parameter, Array.from({ length: items }, (_, i) => reader.int(start + 16 + 4 * i)));
-        break;
-      }
-      case PCF.MQCFT_INTEGER64_LIST: {
-        const items = reader.int(start + 12);
-        into.set(parameter, Array.from({ length: items }, (_, i) => reader.int64(start + 16 + 8 * i)));
-        break;
-      }
-      case PCF.MQCFT_STRING_LIST: {
-        const ccsid = reader.int(start + 12);
-        const items = reader.int(start + 16);
-        const stringLength = reader.int(start + 20);
-        into.set(parameter, Array.from(
-          { length: items },
-          (_, i) => reader.string(start + 24 + stringLength * i, stringLength, ccsid),
-        ));
-        break;
-      }
-      case PCF.MQCFT_BYTE_STRING: {
-        const stringLength = reader.int(start + 12);
-        into.set(parameter, Buffer.from(reader.data.subarray(start + 16, start + 16 + stringLength)));
-        break;
-      }
-      case PCF.MQCFT_GROUP: {
+    try {
+      const value = readValue(reader, type, start, length);
+      if (value === GROUP) {
         // A group's parameters follow it rather than sit inside its length.
-        const params = new Map<number, PcfValue>();
-        readParams(reader, reader.int(start + 12), params);
-        into.set(parameter, { group: parameter, params });
-        break;
+        const members: PcfParameter[] = [];
+        into.push({ type, parameter, value: members });
+        const problem = readParams(reader, reader.int(start + 12), members);
+        if (problem) return problem;
+      } else {
+        into.push({ type, parameter, value });
       }
-      default:
-        // A type this does not know is skipped by its length, which every
-        // parameter starts with for exactly that reason.
-        break;
+    } catch {
+      // A count or length inside the parameter that runs past its end.
+      return `A PCF parameter at offset ${start} does not hold what its own fields say.`;
     }
+  }
+  return undefined;
+}
+
+const ENDS = 'The PCF message ends at offset';
+const GROUP = Symbol('group');
+
+function readValue(reader: Reader, type: number, start: number, length: number): PcfParameter['value'] | typeof GROUP {
+  const end = start + length;
+  const inside = (offset: number, size: number): number => {
+    if (size < 0 || offset + size > end) throw new RangeError('past the parameter');
+    return offset;
+  };
+  switch (type) {
+    case PCF.MQCFT_INTEGER:
+      return reader.int(inside(start + 12, 4));
+    case PCF.MQCFT_INTEGER64:
+      return reader.int64(inside(start + 16, 8));
+    case PCF.MQCFT_STRING: {
+      const ccsid = reader.int(start + 12);
+      const stringLength = reader.int(inside(start + 16, 4));
+      return reader.string(inside(start + 20, stringLength), stringLength, ccsid);
+    }
+    case PCF.MQCFT_INTEGER_LIST: {
+      const items = reader.int(start + 12);
+      inside(start + 16, 4 * items);
+      return Array.from({ length: items }, (_, i) => reader.int(start + 16 + 4 * i));
+    }
+    case PCF.MQCFT_INTEGER64_LIST: {
+      const items = reader.int(start + 12);
+      inside(start + 16, 8 * items);
+      return Array.from({ length: items }, (_, i) => reader.int64(start + 16 + 8 * i));
+    }
+    case PCF.MQCFT_STRING_LIST: {
+      const ccsid = reader.int(inside(start + 12, 4));
+      const items = reader.int(inside(start + 16, 4));
+      const stringLength = reader.int(inside(start + 20, 4));
+      inside(start + 24, stringLength * items);
+      return Array.from({ length: items }, (_, i) => reader.string(start + 24 + stringLength * i, stringLength, ccsid));
+    }
+    case PCF.MQCFT_BYTE_STRING: {
+      const stringLength = reader.int(inside(start + 12, 4));
+      return Buffer.from(reader.data.subarray(inside(start + 16, stringLength), start + 16 + stringLength));
+    }
+    case PCF.MQCFT_GROUP:
+      inside(start + 12, 4);
+      return GROUP;
+    default:
+      // A type this does not know is skipped by its length, which every
+      // parameter starts with for exactly that reason.
+      return Buffer.from(reader.data.subarray(start + 12, end));
   }
 }
 

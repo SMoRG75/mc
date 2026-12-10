@@ -3,8 +3,9 @@
 // for: plain text, EBCDIC, bytes, JSON and XML laid out by F3, a body that only
 // looks like JSON, properties of every type F4 edits, a request to the IMS
 // bridge and a reply from the CICS bridge (built by hand: QM1 has neither IMS nor
-// CICS behind it), a genuine dead letter, and a message on its way to QM2, held
-// on transmission queue QM2 with its header.
+// CICS behind it), a genuine dead letter, a message on its way to QM2, held
+// on transmission queue QM2 with its header, and the command server's PCF
+// replies to an inquiry about the queue and about one that is not there.
 // From the repository, with the IBM MQ client installed (see the README):
 //
 //   node scripts/mq/put-samples.mjs [queue]
@@ -62,6 +63,24 @@ function cicsAbend() {
     chars('', 4), chars('', 4), chars('', 8), chars('', 8), int(0), int(0), int(0), int(0),
   ]);
   return Buffer.concat([header, Buffer.from('ORDPROG order 1008 not priced', 'latin1')]);
+}
+
+/**
+ * A PCF Inquire Queue for `name`, asking for its depth and type: an MQCFH,
+ * the name as an MQCFST and the attributes as an MQCFIL, in this machine's
+ * integers.
+ */
+function inquireQueue(name) {
+  const ints = (...values) => {
+    const b = Buffer.alloc(4 * values.length);
+    values.forEach((v, i) => b.writeInt32LE(v, 4 * i));
+    return b;
+  };
+  return Buffer.concat([
+    ints(MQC.MQCFT_COMMAND, 36, 3, MQC.MQCMD_INQUIRE_Q, 1, MQC.MQCFC_LAST, 0, 0, 2),
+    ints(MQC.MQCFT_STRING, 68, MQC.MQCA_Q_NAME, 0, 48), chars(name, 48),
+    ints(MQC.MQCFT_INTEGER_LIST, 24, MQC.MQIACF_Q_ATTRS, 2, MQC.MQIA_CURRENT_Q_DEPTH, MQC.MQIA_Q_TYPE),
+  ]);
 }
 
 /** A sample: its body, and how it is put. `properties` are set through a message handle. */
@@ -172,6 +191,21 @@ try {
       console.log('put a message on its way to APP.ORDERS at QM2: see transmission queue QM2');
     } finally {
       await close(remote);
+    }
+
+    // The command server answers onto the queue: one reply for the queue, and
+    // for a queue that is not there two — why, and that the command failed.
+    const commands = await open(hConn, 'SYSTEM.ADMIN.COMMAND.QUEUE', MQC.MQOO_OUTPUT);
+    try {
+      for (const name of [queue, 'NO.SUCH.QUEUE']) {
+        const asked = new mq.MQMD();
+        asked.MsgType = MQC.MQMT_REQUEST;
+        asked.ReplyToQ = queue;
+        put(hConn, commands, { body: inquireQueue(name), format: MQC.MQFMT_ADMIN }, asked);
+      }
+      console.log(`asked the command server about ${queue} and NO.SUCH.QUEUE: its PCF replies come onto ${queue}`);
+    } finally {
+      await close(commands);
     }
   } finally {
     await close(q);

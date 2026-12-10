@@ -3,7 +3,7 @@ import type { Capabilities, ColumnDef, FilterDto, PaneLocation, TransferOptions 
 import type { EditForm, Entry, Listing, ListOptions, PaneProvider, SourceItem } from '../core/provider';
 import { UserFacingError } from '../core/errors';
 import { resolveMode } from '../core/text';
-import { reasonName, type MqConnections, type PutDescriptor } from '../mq/client';
+import { constantName, reasonName, type MqConnections, type PutDescriptor } from '../mq/client';
 import { attachDescriptor, descriptorOf, envelopesOf, formatOfBytes, unwrap } from '../mq/envelope';
 import { NATIVE_ENCODING, PCF } from '../mq/pcf';
 import { parseProperties, renderProperties, rewriteProperties } from '../mq/properties';
@@ -225,7 +225,7 @@ export class MqProvider implements PaneProvider {
             length: message.length.toLocaleString('en-US'),
             user: message.md.userId.trim(),
             appl: message.md.putApplName.trim(),
-            data: preview(message, 80, reasonName),
+            data: preview(message, 80, reasonName, constantName),
           },
         },
       };
@@ -305,6 +305,7 @@ export class MqProvider implements PaneProvider {
     if (options.mode === 'binary') return body;
     return Buffer.from(renderMessage(
       { qmgr, queue: ref.queue }, ref.message, body, reasonName, this.settings.formatBodies?.() ?? true,
+      constantName,
     ), 'utf8');
   }
 

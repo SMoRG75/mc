@@ -641,6 +641,17 @@ export function reasonName(reason: number): string | undefined {
   return loaded.Lookup(reason >= 2000 ? 'MQRC' : 'MQFB', reason) || undefined;
 }
 
+/**
+ * The name of an MQ constant by its family — `constantName('MQQT', 1)` is
+ * `MQQT_LOCAL` — from `ibmmq`'s tables, once it has been loaded; undefined
+ * before that, or for a family or value it has no name for. What the PCF
+ * view names parameters and their values with.
+ */
+export function constantName(prefix: string, value: number): string | undefined {
+  if (!loaded) return undefined;
+  return loaded.Lookup(prefix, value) || undefined;
+}
+
 /** MQGET with no wait, its reason code returned rather than thrown: 2033 and 2079 are answers here. */
 function getSync(
   mq: MqModule, handle: Mq.MQObject, md: Mq.MQMD, gmo: Mq.MQGMO, buffer: Buffer,

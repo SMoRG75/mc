@@ -5,6 +5,7 @@ import { PassThrough, Readable } from 'node:stream';
 import type * as Mq from 'ibmmq';
 import type { Entry } from '../../src/core/provider';
 import { mqi, mqProfile, profileConnections } from '../../src/mq/client';
+import { PCF, encodeCommand } from '../../src/mq/pcf';
 import { MqProvider } from '../../src/providers/mqProvider';
 import type { PaneLocation } from '../../src/shared/protocol';
 import { collector, options, sessions, signal } from './host';
@@ -572,7 +573,9 @@ test('IMS and CICS bridge messages show their headers, keep them when copied, an
 
   // Saved to a file and put back with F5, it is MQCICS again, by its eye-catcher.
   await mq.writeFrom(at, 'reply.bin', Readable.from([cics]), options({ mode: 'auto' }), signal());
-  const [fromFile] = await byBody(at, cics);
+  // The reply put at the start has the same body: the file's is the one without the test's CorrelId.
+  const fromFile = (await byBody(at, cics)).find((e) =>
+    !(e.ref as { message: { md: { correlId: Buffer } } }).message.md.correlId.equals(correlId));
   assert.ok(fromFile, 'the file is on the queue');
   assert.equal(fromFile.dto.cells.format, 'CIH');
   await mq.remove(at, [fromFile]);
@@ -594,4 +597,50 @@ test('IMS and CICS bridge messages show their headers, keep them when copied, an
 
   const done = await bridged();
   await mq.remove(at, [...done.ims, ...done.cics]);
+});
+
+test('a command server\'s PCF replies show what they say: in the Data column, and parameter by parameter in F3', async () => {
+  const ask = (queue: string): Promise<void> => withQueue(mqi().MQC.MQOO_OUTPUT, (mod, q) => {
+    const md = new mod.MQMD();
+    md.Format = 'MQADMIN' as Mq.MQMD['Format'];
+    md.MsgType = mod.MQC.MQMT_REQUEST;
+    md.ReplyToQ = QUEUE;
+    // The replies keep the test's CorrelId, so the sweep at the end finds them whatever happens.
+    md.Report = mod.MQC.MQRO_PASS_CORREL_ID;
+    md.CorrelId = correlId;
+    md.CodedCharSetId = 1208;
+    const pmo = new mod.MQPMO();
+    pmo.Options = mod.MQC.MQPMO_NO_SYNCPOINT;
+    mod.PutSync(q, md, pmo, encodeCommand(PCF.MQCMD_INQUIRE_Q, [
+      { parameter: PCF.MQCA_Q_NAME, string: queue },
+      { parameter: PCF.MQIACF_Q_ATTRS, integers: [PCF.MQIA_CURRENT_Q_DEPTH, PCF.MQIA_Q_TYPE] },
+    ]));
+  }, 'SYSTEM.ADMIN.COMMAND.QUEUE');
+  const replies = async (count: number): Promise<{ at: PaneLocation; entries: Entry[] }> => {
+    for (let tries = 0; ; tries++) {
+      const { at, entries } = await ours();
+      const found = entries.filter((e) => e.dto.cells.format === 'MQADMIN');
+      if (found.length >= count || tries >= 50) return { at, entries: found };
+      await new Promise((resolve) => { setTimeout(resolve, 100); });
+    }
+  };
+
+  await ask(QUEUE);
+  const { at, entries: [answer] } = await replies(1);
+  assert.ok(answer, 'the command server answered');
+  assert.equal(answer.dto.cells.data, `INQUIRE_Q: ${QUEUE}`);
+  const page = String(await mq.read(at, answer, options({ mode: 'auto' }), signal()));
+  assert.match(page, /Body, as PCF/);
+  assert.match(page, /^Type +Response$/m);
+  assert.match(page, /^Command +MQCMD_INQUIRE_Q \(13\)$/m);
+  assert.match(page, new RegExp(`^MQCA_Q_NAME +${QUEUE.replace(/\./g, '\\.')}$`, 'm'));
+  assert.match(page, /^MQIA_Q_TYPE +MQQT_LOCAL \(1\)$/m);
+  assert.match(page, /^MQIA_CURRENT_Q_DEPTH +\d+$/m);
+
+  // A queue that is not there: why, and then that the command failed.
+  await ask('MC.NO.SUCH.QUEUE');
+  const { entries } = await replies(3);
+  assert.deepEqual(entries.slice(1).map((e) => e.dto.cells.data), ['INQUIRE_Q UNKNOWN_OBJECT_NAME', 'INQUIRE_Q COMMAND_FAILED']);
+
+  await mq.remove(at, entries);
 });

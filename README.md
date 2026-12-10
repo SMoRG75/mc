@@ -129,9 +129,20 @@ line, indented, however it travelled. What the RFH2's `mcd.Msd` says decides
 which it is — `xmlnsc` or `jms_map` is XML, `json` is JSON, and `mrm`, `blob`
 or `jms_bytes` is neither — and the first character decides when there is no
 domain. JSON keeps its numbers and keys exactly as written; a body that is not
-well-formed, or was cut short, is shown as it came. Only the view changes:
-`F5` copies the bytes as they are on the queue, and `mc.mq.formatBodies: false`
-shows every body as it came.
+well-formed, or was cut short, is shown as it came.
+
+A PCF message — format `MQEVENT`, `MQADMIN` or `MQPCF`: the events a queue
+manager puts on its `SYSTEM.ADMIN.*.EVENT` queues, its statistics and
+accounting, its command server's replies — is shown in `F3` one parameter to a
+line by IBM's names, groups indented under their name, and a value that is one
+of MQ's constants by that constant's name: `MQIA_Q_TYPE  MQQT_LOCAL (1)`. The
+Data column says what it is about: `Q_FULL: APP.ORDERS`,
+`COMMAND_MQSC: DELETE_Q APP.OLD by mqm`, `INQUIRE_Q UNKNOWN_OBJECT_NAME`. One
+that does not hold together is read as far as it does, and the rest is shown in
+hex.
+
+Only the view changes: `F5` copies the bytes as they are on the queue, and
+`mc.mq.formatBodies: false` shows every body as it came.
 
 `F5` copies messages out as files, byte for byte, and files onto an open
 queue as messages: text as `MQSTR` in UTF-8, bytes with no format, by the same
@@ -252,7 +263,9 @@ text, EBCDIC, bytes, JSON and XML for `F3` to lay out, a body that only looks
 like JSON, properties of every type `F4` edits, a request to the IMS bridge
 and a CICS bridge reply that abended (built by hand, as `QM1` has neither
 behind it), a genuine dead letter — a confirm-on-arrival report with nowhere
-to go — and a message on its way to `QM2` through `DEV.REMOTE.1`. It connects
+to go — a message on its way to `QM2` through `DEV.REMOTE.1`, and the command
+server's PCF replies to an inquiry about the queue and about one that is not
+there. It connects
 over the channel, as mc does, with what `setup-wsl.sh` set up; `MQ_HOST`,
 `MQ_PORT`, `MQ_QMGR`, `MQ_CHANNEL`, `MQ_APP_USER` and `MQ_APP_PASSWORD` point
 it elsewhere.

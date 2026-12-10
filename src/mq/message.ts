@@ -10,6 +10,9 @@ import {
 } from './headers';
 import { formatBody } from './formatters';
 import { PCF } from './pcf';
+import { pcfSummary, renderPcf, type ConstantNames } from './pcfView';
+
+export type { ConstantNames } from './pcfView';
 
 /**
  * The name of an MQRC_ or MQFB_ value, when one is known — from `ibmmq`'s
@@ -107,8 +110,10 @@ export function reasonText(reason: number, names?: ReasonNames): string {
  * with why it died and where it was going, which is what a dead-letter queue
  * is looked at for; a message on a transmission queue with where it is going;
  * and a reply from the CICS bridge with what went wrong, when something did.
+ * A PCF message — an event, statistics, a command server's reply — is summed
+ * up by what it says rather than shown as the bytes it is.
  */
-export function preview(message: BrowsedMessage, width = 80, names?: ReasonNames): string {
+export function preview(message: BrowsedMessage, width = 80, names?: ReasonNames, constants?: ConstantNames): string {
   const parsed = parse(message, message.head);
   const payload = message.head.subarray(parsed.payload.offset);
   const dead = parsed.headers.find((h): h is DeadLetterHeader => h.kind === 'dlh');
@@ -121,6 +126,7 @@ export function preview(message: BrowsedMessage, width = 80, names?: ReasonNames
   const ccsid = parsed.payload.ccsid;
   const text = bodyText(payload, parsed.payload)
     ?? imsSegments(payload, parsed.payload)?.join(' ')
+    ?? pcfSummary(payload, parsed.payload, constants)
     ?? (looksPrintable(payload, ccsid) ? decodeCcsid(payload, ccsid) : undefined);
   if (text !== undefined) return (prefix + dots(text)).slice(0, width);
   return `${prefix}x'${hex(payload.subarray(0, Math.floor(width / 2)))}'`;
@@ -263,13 +269,14 @@ function pairs(rows: [string, string][]): string[] {
 /**
  * What F3 shows: the descriptor, then the body — as text when the MQMD says it
  * is text in a CCSID that can be read, in hex otherwise. Text that is JSON or
- * XML is laid out one element to a line unless `layout` is off
+ * XML is laid out one element to a line, and a PCF message — an event, say —
+ * one parameter to a line by name, unless `layout` is off
  * (`mc.mq.formatBodies`); a body cut short is never laid out, since what is
  * missing would make it look broken when it is not.
  */
 export function renderMessage(
   where: { qmgr: string; queue: string }, message: BrowsedMessage, body: Buffer, names?: ReasonNames,
-  layout = true,
+  layout = true, constants?: ConstantNames,
 ): string {
   const { md } = message;
   const reply = md.replyToQ.trim()
@@ -308,8 +315,15 @@ export function renderMessage(
   const formatted = text !== undefined && layout && truncated.length === 0
     ? formatBody(text, domainOf(parsed))
     : undefined;
-  const title = text === undefined ? 'Body, in hex'
+  const pcf = text === undefined && layout && truncated.length === 0
+    ? renderPcf(payload, parsed.payload, constants)
+    : undefined;
+  const title = pcf ? 'Body, as PCF' : text === undefined ? 'Body, in hex'
     : formatted ? `Body, laid out as ${formatted.language.toUpperCase()}` : 'Body';
+  // What a broken PCF message holds past where it could be read, in hex.
+  const rest = pcf?.problem
+    ? ['', `${pcf.problem} From offset ${pcf.end} on, in hex:`, ...hexDump(payload.subarray(pcf.end), parsed.payload.ccsid)]
+    : [];
   return [
     ...pairs(rows),
     ...parsed.headers.flatMap((header) => ['', ...renderHeader(header, names)]),
@@ -319,7 +333,9 @@ export function renderMessage(
     ...truncated,
     // Control characters as dots, as ISPF browse shows them; line breaks and tabs stay.
     // eslint-disable-next-line no-control-regex
-    ...(text === undefined ? hexDump(payload, parsed.payload.ccsid) : [(formatted?.text ?? text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '.')]),
+    ...(pcf ? [...pcf.lines, ...rest]
+      : text === undefined ? hexDump(payload, parsed.payload.ccsid)
+        : [(formatted?.text ?? text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '.')]),
   ].join('\n');
 }
 
