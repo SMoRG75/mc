@@ -437,6 +437,72 @@ export class MqConnection {
   async put(queue: string, body: Buffer, descriptor: PutDescriptor): Promise<Buffer> {
     const { mq } = this;
     const { MQC } = mq;
+    const md = this.descriptorFor(descriptor);
+    const od = new mq.MQOD();
+    od.ObjectName = queue;
+    const pmo = new mq.MQPMO();
+    pmo.Options = MQC.MQPMO_NO_SYNCPOINT | MQC.MQPMO_NEW_MSG_ID | MQC.MQPMO_FAIL_IF_QUIESCING;
+    await new Promise<void>((resolve, reject) => {
+      mq.Put1(this.hConn, od, md, pmo, body, (err) => (err ? reject(err) : resolve()));
+    });
+    return Buffer.from(md.MsgId);
+  }
+
+  /**
+   * F4's Ctrl+S: the message got off `queue` and `body` put in its place, in
+   * one unit of work, so that either both happen or neither does — a failed
+   * put leaves the original where it was. The new one keeps the MsgId and
+   * CorrelId; it goes to the back of the queue, as every put does.
+   *
+   * The get comes first. Under syncpoint the put would be invisible to it
+   * anyway, but there is no reason to rely on that with the same MsgId on both.
+   */
+  async replace(
+    queue: string, original: { msgId: Buffer; correlId: Buffer }, body: Buffer, descriptor: PutDescriptor,
+  ): Promise<void> {
+    const { mq } = this;
+    const { MQC } = mq;
+    const od = new mq.MQOD();
+    od.ObjectName = queue;
+    const handle = await openObject(
+      mq, this.hConn, od, MQC.MQOO_INPUT_AS_Q_DEF | MQC.MQOO_OUTPUT | MQC.MQOO_FAIL_IF_QUIESCING,
+    );
+    try {
+      const got = new mq.MQMD();
+      got.MsgId = original.msgId;
+      got.CorrelId = original.correlId;
+      const gmo = new mq.MQGMO();
+      gmo.Options = MQC.MQGMO_NO_WAIT | MQC.MQGMO_SYNCPOINT | MQC.MQGMO_ACCEPT_TRUNCATED_MSG | MQC.MQGMO_FAIL_IF_QUIESCING;
+      gmo.MatchOptions = MQC.MQMO_MATCH_MSG_ID | MQC.MQMO_MATCH_CORREL_ID;
+      const { rc } = getSync(mq, handle, got, gmo, Buffer.alloc(1));
+      if (rc === 2033) {
+        throw new UserFacingError(
+          'The message is no longer on the queue, so nothing was changed.',
+          'An application got it after the editor was opened. F2 shows the queue as it is now.',
+        );
+      }
+      if (rc !== 0 && rc !== 2079) throw Object.assign(new Error(`MQGET ${rc}`), { mqrc: rc, verb: 'GET' });
+
+      const md = this.descriptorFor(descriptor);
+      const pmo = new mq.MQPMO();
+      pmo.Options = MQC.MQPMO_SYNCPOINT | MQC.MQPMO_FAIL_IF_QUIESCING;
+      await new Promise<void>((resolve, reject) => {
+        mq.Put(handle, md, pmo, body, (err) => (err ? reject(err) : resolve()));
+      });
+      await new Promise<void>((resolve, reject) => {
+        mq.Cmit(this.hConn, (err) => (err ? reject(err) : resolve()));
+      });
+    } catch (err) {
+      await new Promise<void>((resolve) => { mq.Back(this.hConn, () => resolve()); });
+      throw err;
+    } finally {
+      await closeObject(mq, handle).catch(() => undefined);
+    }
+  }
+
+  private descriptorFor(descriptor: PutDescriptor): Mq.MQMD {
+    const { mq } = this;
+    const { MQC } = mq;
     const md = new mq.MQMD();
     md.Format = descriptor.format as Mq.MQMD['Format'];
     md.CodedCharSetId = descriptor.ccsid;
@@ -451,14 +517,9 @@ export class MqConnection {
       md.ReplyToQ = descriptor.replyToQ.trim();
       md.ReplyToQMgr = descriptor.replyToQMgr?.trim() ?? '';
     }
-    const od = new mq.MQOD();
-    od.ObjectName = queue;
-    const pmo = new mq.MQPMO();
-    pmo.Options = MQC.MQPMO_NO_SYNCPOINT | MQC.MQPMO_NEW_MSG_ID | MQC.MQPMO_FAIL_IF_QUIESCING;
-    await new Promise<void>((resolve, reject) => {
-      mq.Put1(this.hConn, od, md, pmo, body, (err) => (err ? reject(err) : resolve()));
-    });
-    return Buffer.from(md.MsgId);
+    if (descriptor.msgId) md.MsgId = descriptor.msgId;
+    if (descriptor.report) md.Report = descriptor.report;
+    return md;
   }
 
   /**
@@ -551,6 +612,13 @@ export interface PutDescriptor {
   replyToQMgr?: string;
   msgType?: number;
   feedback?: number;
+  /**
+   * Only for `replace`: the MsgId it keeps, and the reports it asked for. A
+   * copy gets a MsgId of its own and asks for none, or every copy of a
+   * message that wanted a confirm-on-arrival would send one.
+   */
+  msgId?: Buffer;
+  report?: number;
 }
 
 /**
@@ -606,6 +674,7 @@ function descriptor(md: Mq.MQMD): MessageDescriptor {
     expiry: Number(md.Expiry),
     backoutCount: md.BackoutCount ?? 0,
     feedback: Number(md.Feedback),
+    report: Number(md.Report),
   };
 }
 

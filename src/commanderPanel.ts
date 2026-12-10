@@ -610,7 +610,9 @@ export class CommanderPanel {
       this.goTo(pane, next);
       await this.refresh(pane);
     } else {
-      await this.openInEditor(pane, entryId, 'edit');
+      // Where F4 edits something other than the content — an MQ message's
+      // properties — Enter shows the content, which is what it is pressed for.
+      await this.openInEditor(pane, entryId, this.provider(pane).editForm ? 'view' : 'edit');
     }
   }
 
@@ -711,7 +713,9 @@ export class CommanderPanel {
       );
     }
 
-    const name = this.provider(pane).describe(state.location, entry).name;
+    const provider = this.provider(pane);
+    const form = mode === 'edit' ? provider.editForm : undefined;
+    const name = form ? form.name(state.location, entry) : provider.describe(state.location, entry).name;
     const uri = EditorBridge.uri(
       state.location, entryId,
       // The page is in the tab title because it is a decision, not a property of

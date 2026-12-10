@@ -132,8 +132,18 @@ format, CCSID and encoding the header kept — as a dead-letter handler retries
 one; copied out to a file, it keeps the header. `F8` gets
 the marked messages off the queue. A whole queue copied onto the queue list
 goes into the queue of the same name there, which has to exist: mc defines,
-deletes and empties no queues itself, and a message cannot be edited where it
-is — MQ has no way to change one, only to get it and put another.
+deletes and empties no queues itself.
+
+`F4` on a message edits its properties, one to a line as name, type and value
+(`usr.Color  string  red`, `usr.Count  i4  3`, `usr.Gone  null`). MQ has no way
+to change a message where it is, so `Ctrl+S` gets it off the queue and puts it
+back with the properties saved, in one unit of work: if the put fails, the
+message stays where it was. It keeps its MsgId, CorrelId, body, priority,
+persistence, remaining expiry and report options, and goes to the back of the
+queue among messages of its priority; who put it and when become you and now.
+Only the folders whose properties changed are written anew, every property
+taken away takes the RFH2 with it, and a property on a message without any
+gives it one. `Enter` on a message shows it, as `F3` does.
 
 A queue manager is a Zowe profile of type `mqi` in the same `zowe.config.json`,
 user and password in the credential store as for any other profile:
@@ -209,6 +219,18 @@ It ends with what to connect with: `localhost`, port `1414`, queue manager
 (`MQ_APP_PASSWORD` sets another). `mcapp` is an MQ administrator, so the
 pane can inquire about and browse every queue. That is fine on a test queue
 manager and on nothing else.
+
+[`scripts/mq/put-samples.mjs`](scripts/mq/put-samples.mjs) puts one message of
+each kind the pane shows differently on a queue (`DEV.QUEUE.1` unless named):
+text, EBCDIC, bytes, JSON and XML for `F3` to lay out, a body that only looks
+like JSON, properties of every type `F4` edits, and a genuine dead letter — a
+confirm-on-arrival report with nowhere to go. It connects over the channel, as
+mc does, with what `setup-wsl.sh` set up; `MQ_HOST`, `MQ_PORT`, `MQ_QMGR`,
+`MQ_CHANNEL`, `MQ_APP_USER` and `MQ_APP_PASSWORD` point it elsewhere.
+
+```bash
+node scripts/mq/put-samples.mjs DEV.QUEUE.2
+```
 
 WSL shuts Ubuntu down a while after the last window into it closes, and `QM1`
 goes with it. To start `QM1` again later, and keep it up for as long as the

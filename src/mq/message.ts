@@ -38,6 +38,8 @@ export interface MessageDescriptor {
   expiry: number;
   backoutCount: number;
   feedback: number;
+  /** MQRO_* options: the reports asked for. Put back as they were when a message is replaced. */
+  report?: number;
 }
 
 /** A message as the listing found it: where, how long, and how it starts. */

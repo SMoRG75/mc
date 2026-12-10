@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import type { PaneLocation, TransferOptions } from '../shared/protocol';
 import type { ProviderRegistry } from './provider';
-import { describeError } from './errors';
+import { describeError, UserFacingError } from './errors';
 import { log } from './log';
 import { ebcdicToText } from './ebcdic';
 import { forEditor, resolveMode } from './text';
@@ -114,6 +114,10 @@ export class EditorBridge implements vscode.FileSystemProvider {
       const entry = listing.entries.find((e) => e.dto.id === target.entryId);
       if (!entry) throw vscode.FileSystemError.FileNotFound(uri);
 
+      if (uri.scheme === SCHEME_EDIT && provider.editForm) {
+        return Buffer.from(await provider.editForm.read(target.location, entry, new AbortController().signal), 'utf8');
+      }
+
       if (uri.scheme === SCHEME_EBCDIC) {
         // 'binary' is the whole point here: the bytes have to arrive unconverted
         // for there to be anything left to decode.
@@ -145,10 +149,25 @@ export class EditorBridge implements vscode.FileSystemProvider {
     const target = this.parse(uri);
     const provider = this.providers.get(target.location.kind);
     try {
-      await provider.write(
-        target.location, target.name, Buffer.from(content),
-        this.transferDefaults(), new AbortController().signal,
-      );
+      if (provider.editForm) {
+        // Found again by its id in a listing made now, not the one F4 opened
+        // from: what Ctrl+S acts on has to be what is there at this moment.
+        const signal = new AbortController().signal;
+        const listing = await provider.list(target.location, signal);
+        const entry = listing.entries.find((e) => e.dto.id === target.entryId);
+        if (!entry) {
+          throw new UserFacingError(
+            `${target.name} is no longer there, so nothing was saved.`,
+            'It went after the editor was opened. F2 in the pane shows what is there now.',
+          );
+        }
+        await provider.editForm.write(target.location, entry, Buffer.from(content).toString('utf8'), signal);
+      } else {
+        await provider.write(
+          target.location, target.name, Buffer.from(content),
+          this.transferDefaults(), new AbortController().signal,
+        );
+      }
       this.emitter.fire([{ type: vscode.FileChangeType.Changed, uri }]);
       this.wrote.fire(target.location);
     } catch (err) {

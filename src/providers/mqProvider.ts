@@ -1,11 +1,12 @@
 import type { Readable, Writable } from 'node:stream';
 import type { Capabilities, ColumnDef, FilterDto, PaneLocation, TransferOptions } from '../shared/protocol';
-import type { Entry, Listing, ListOptions, PaneProvider, SourceItem } from '../core/provider';
+import type { EditForm, Entry, Listing, ListOptions, PaneProvider, SourceItem } from '../core/provider';
 import { UserFacingError } from '../core/errors';
 import { resolveMode } from '../core/text';
 import { reasonName, type MqConnections, type PutDescriptor } from '../mq/client';
 import { attachDescriptor, descriptorOf } from '../mq/envelope';
 import { NATIVE_ENCODING, PCF } from '../mq/pcf';
+import { parseProperties, renderProperties, rewriteProperties } from '../mq/properties';
 import { formatOf, hex, parse, preview, putTimestamp, renderMessage, type BrowsedMessage } from '../mq/message';
 import {
   browsable, inquiryName, isHidden, matches, queueTypeName, renderQueue, type QueueInfo,
@@ -13,7 +14,13 @@ import {
 
 type MqRef =
   | { kind: 'queue'; queue: QueueInfo }
-  | { kind: 'message'; queue: string; message: BrowsedMessage };
+  | {
+    kind: 'message';
+    queue: string;
+    message: BrowsedMessage;
+    /** Another message on the queue has the same MsgId and CorrelId: MQ cannot be told which is meant. */
+    twin?: boolean;
+  };
 
 const QUEUE_COLUMNS: ColumnDef[] = [
   { id: 'name', title: 'Queue', width: 40 },
@@ -52,7 +59,8 @@ const PLATFORMS: Record<number, string> = {
  *
  * F3 shows a message's descriptor and body, Shift+F3 its body as EBCDIC. F5
  * copies bodies out as files, and files onto a queue as messages; F8 gets
- * messages off. A message is never changed where it is: MQ cannot do that.
+ * messages off. F4 edits a message's properties — by replacing the message,
+ * as MQ cannot change one where it is.
  */
 export class MqProvider implements PaneProvider {
   readonly kind = 'mq' as const;
@@ -72,6 +80,45 @@ export class MqProvider implements PaneProvider {
   label(loc: PaneLocation): string {
     return loc.profile || '(default)';
   }
+
+  /**
+   * F4 on a message: its properties as text, one to a line. Ctrl+S gets the
+   * message off the queue and puts it back with the properties saved, its
+   * body and MsgId as they were, in one unit of work. The body is read again
+   * at that moment, not taken from when the editor opened.
+   */
+  readonly editForm: EditForm = {
+    name: (_loc, entry) => {
+      const ref = editable(entry);
+      return `${ref.queue}.${String(ref.message.position).padStart(6, '0')}.properties`;
+    },
+    read: async (loc, entry, signal) => {
+      const ref = editable(entry);
+      const { body, qmgr } = await this.body(loc, ref, signal);
+      const { md } = ref.message;
+      return renderProperties(
+        { qmgr, queue: ref.queue, position: ref.message.position, msgId: hex(md.msgId) }, body, md,
+      );
+    },
+    write: async (loc, entry, text, signal) => {
+      const ref = editable(entry);
+      // Read before anything is fetched: a typing mistake costs no round trip.
+      const properties = parseProperties(text);
+      const { body } = await this.body(loc, ref, signal);
+      const { md } = ref.message;
+      const rewritten = rewriteProperties(body, md, properties);
+      if (!rewritten.changed) return;
+      const descriptor: PutDescriptor = {
+        ...rewritten.shape,
+        persistence: md.persistence, priority: md.priority, expiry: md.expiry,
+        msgId: md.msgId, correlId: md.correlId, replyToQ: md.replyToQ, replyToQMgr: md.replyToQMgr,
+        msgType: md.msgType, feedback: md.feedback, report: md.report,
+      };
+      await this.connections.run(
+        loc.profile, (c) => c.replace(ref.queue, md, rewritten.body, descriptor), signal, { retry: false },
+      );
+    },
+  };
 
   /**
    * Inside a queue, messages can be put and deleted. On the list of queues,
@@ -151,11 +198,19 @@ export class MqProvider implements PaneProvider {
     }), signal);
 
     const seen = new Map<string, number>();
+    const counts = new Map<string, number>();
+    for (const message of messages) {
+      const key = `${hex(message.md.msgId)}/${hex(message.md.correlId)}`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
     let bytes = 0;
     const entries: Entry<MqRef>[] = messages.map((message) => {
       bytes += message.length;
       return {
-        ref: { kind: 'message', queue, message },
+        ref: {
+          kind: 'message', queue, message,
+          twin: (counts.get(`${hex(message.md.msgId)}/${hex(message.md.correlId)}`) ?? 0) > 1,
+        },
         dto: {
           id: messageId(message, seen),
           name: String(message.position),
@@ -294,14 +349,14 @@ export class MqProvider implements PaneProvider {
   }
 
   /**
-   * What saving an editor would do — and a message on a queue cannot be
-   * changed, only got and put again, which would give it a new MsgId and a
-   * place at the back of the queue. So F4 and Ctrl+S do not pretend to.
+   * Content written by name, as an editor saves it elsewhere. Nothing here
+   * comes to it — F4 on a message goes through `editForm` — and a message's
+   * body is not edited: MQ has no way to change a message in place.
    */
   async write(): Promise<void> {
     throw new UserFacingError(
-      'A message on a queue cannot be changed.',
-      'MQ has no way to edit a message in place. To put a changed copy, save it as a file and copy that onto the queue with F5.',
+      "A message's body cannot be changed here.",
+      'F4 edits its properties. To put a changed body, save the message as a file, edit that, and copy it onto the queue with F5.',
     );
   }
 
@@ -400,6 +455,24 @@ export class MqProvider implements PaneProvider {
 }
 
 const UTF8 = 1208;
+
+/** The message F4 is on, if its properties can be edited; why not, otherwise. */
+function editable(entry: Entry): Extract<MqRef, { kind: 'message' }> {
+  const ref = entry.ref as MqRef;
+  if (ref.kind !== 'message') {
+    throw new UserFacingError(
+      'A queue has no properties to edit here.',
+      "F4 on a message edits its properties; F3 on a queue shows its attributes, and mc changes no queue's definition.",
+    );
+  }
+  if (ref.twin) {
+    throw new UserFacingError(
+      'Another message on this queue has the same MsgId and CorrelId, so MQ cannot be told which of the two to replace.',
+      'Applications that set their own MsgId can do that. Copy the message out with F5 instead.',
+    );
+  }
+  return ref;
+}
 
 /** The largest message MQ takes at all; a longer file is refused before it is read whole. */
 const MAX_MESSAGE = 100 * 1024 * 1024;

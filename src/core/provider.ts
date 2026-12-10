@@ -133,6 +133,15 @@ export interface FolderShape {
  * Implementations must be stateless between calls — a pane may be re-pointed
  * at a different profile at any time.
  */
+/** See `PaneProvider.editForm`. */
+export interface EditForm {
+  /** The editor tab's name; throws, with why, for an entry that has no form to edit. */
+  name(loc: PaneLocation, entry: Entry): string;
+  read(loc: PaneLocation, entry: Entry, signal: AbortSignal): Promise<string>;
+  /** Ctrl+S, with `entry` found again in a fresh listing. */
+  write(loc: PaneLocation, entry: Entry, text: string, signal: AbortSignal): Promise<void>;
+}
+
 export interface PaneProvider {
   readonly kind: PaneKind;
 
@@ -143,6 +152,15 @@ export interface PaneProvider {
    * few at once.
    */
   readonly ordered?: boolean;
+
+  /**
+   * F4 for entries whose editable form is not their content: an MQ message,
+   * whose properties are edited as text and whose body is not. Where it is
+   * there, F4 opens what `read` gives under the name `name` gives, Ctrl+S
+   * hands the text to `write`, and Enter shows the entry rather than edit it.
+   * Left out, F4 edits the content itself, through `read` and `write`.
+   */
+  readonly editForm?: EditForm;
 
   /** Human-readable label for the pane header, e.g. `LPAR1` or `This PC`. */
   label(loc: PaneLocation): string;

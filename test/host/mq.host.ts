@@ -328,3 +328,92 @@ test('F3 lays out a JSON body, and an XML one by what its RFH2 says it is', asyn
   await mq.readTo(at, xmlEntry, options(), sink, signal());
   assert.ok(sink.bytes().toString('utf8').endsWith(xml));
 });
+
+test('F4 edits a message\'s properties: Ctrl+S replaces it, same MsgId and body, in one unit of work', async () => {
+  const body = `properties test ${correlId.toString('hex')}`;
+  await withQueue(mqi().MQC.MQOO_OUTPUT, (mod, q, hConn) => {
+    const { MQC } = mod;
+    let handle: Mq.HMSG | undefined;
+    mod.CrtMh(hConn, new mod.MQCMHO(), (err, mh) => { if (!err) handle = mh; });
+    mod.SetMp(hConn, handle!, new mod.MQSMPO(), 'Color', new mod.MQPD(), 'red');
+    const pmo = new mod.MQPMO();
+    pmo.Options = MQC.MQPMO_NO_SYNCPOINT;
+    pmo.OriginalMsgHandle = handle!;
+    const md = new mod.MQMD();
+    md.Format = MQC.MQFMT_STRING;
+    md.CodedCharSetId = 1208;
+    md.CorrelId = correlId;
+    md.Priority = 7;
+    mod.PutSync(q, md, pmo, body);
+  });
+
+  const find = async (): Promise<{ at: PaneLocation; entry: Entry; count: number }> => {
+    const { at, entries } = await ours();
+    const entry = entries.find((e) => (e.dto.cells.data ?? '').includes('properties test'));
+    assert.ok(entry, 'the message is on the queue');
+    return { at, entry, count: entries.length };
+  };
+  const form = mq.editForm;
+  const before = await find();
+  const msgId = before.entry.dto.id;
+  assert.match(form.name(before.at, before.entry), /\.properties$/);
+  const text = await form.read(before.at, before.entry, signal());
+  assert.match(text, /^usr\.Color {2}string {2}red$/m);
+
+  await form.write(
+    before.at, before.entry,
+    text.replace(/red$/m, 'blue').concat(['usr.Count  i4  5', 'myapp.Region  string  EMEA', ''].join(String.fromCharCode(10))),
+    signal(),
+  );
+  const after = await find();
+  assert.equal(after.count, before.count, 'replaced, not added to');
+  assert.equal(after.entry.dto.id, msgId, 'it keeps its MsgId');
+  const md = (after.entry.ref as { message: { md: { priority: number } } }).message.md;
+  assert.equal(md.priority, 7);
+  const page = String(await mq.read(after.at, after.entry, options({ mode: 'auto' }), signal()));
+  assert.match(page, /^  usr\.Color  blue$/m);
+  assert.match(page, /^  usr\.Count  5  \(i4\)$/m);
+  assert.ok(page.endsWith(body), 'the body is as it was');
+
+  // An application that reads with a message handle sees them as properties:
+  // the folder of its own too, which takes content='properties' to be one.
+  const seen: Record<string, unknown> = {};
+  await withQueue(mqi().MQC.MQOO_BROWSE, (mod, q, hConn) => {
+    const { MQC } = mod;
+    let handle: Mq.HMSG | undefined;
+    mod.CrtMh(hConn, new mod.MQCMHO(), (err, mh) => { if (!err) handle = mh; });
+    const got = new mod.MQMD();
+    got.MsgId = Buffer.from(msgId, 'hex');
+    const gmo = new mod.MQGMO();
+    gmo.Options = MQC.MQGMO_BROWSE_FIRST | MQC.MQGMO_NO_WAIT | MQC.MQGMO_PROPERTIES_IN_HANDLE;
+    gmo.MatchOptions = MQC.MQMO_MATCH_MSG_ID;
+    gmo.MsgHandle = handle!;
+    mod.GetSync(q, got, gmo, Buffer.alloc(1024), () => undefined);
+    for (const name of ['Color', 'Count', 'myapp.Region']) {
+      mod.InqMp(hConn, handle!, new mod.MQIMPO(), new mod.MQPD(), name, Buffer.alloc(256), (err, _name, value) => {
+        seen[name] = err ? `MQRC ${err.mqrc}` : value;
+      });
+    }
+  });
+  assert.deepEqual(seen, { Color: 'blue', Count: 5, 'myapp.Region': 'EMEA' });
+
+  // A put that fails backs the get out with it: a property bigger than the
+  // 4 MB a developer queue manager's channel and queues take is refused —
+  // MQRC_DATA_LENGTH_ERROR from the channel, before the queue's own 2030 —
+  // and the message is still there, as it was.
+  const huge = `usr.Color  string  blue${String.fromCharCode(10)}usr.Huge  string  ${'x'.repeat(5 * 1024 * 1024)}`;
+  await assert.rejects(form.write(after.at, after.entry, huge, signal()), /\(PUT\)/);
+  const kept = await find();
+  assert.equal(kept.count, after.count, 'the get was backed out');
+  assert.match(String(await mq.read(kept.at, kept.entry, options({ mode: 'auto' }), signal())), /^  usr\.Count  5  \(i4\)$/m);
+
+  // Every property gone: no RFH2 left, plain MQSTR.
+  await form.write(after.at, after.entry, '', signal());
+  const bare = await find();
+  assert.equal(bare.entry.dto.cells.format, 'MQSTR');
+
+  // Gone from the queue since the listing: refused, and nothing put.
+  await mq.remove(bare.at, [bare.entry]);
+  await assert.rejects(form.write(bare.at, bare.entry, 'usr.Color string red', signal()), /no longer on the queue/);
+  assert.equal((await ours()).entries.filter((e) => (e.dto.cells.data ?? '').includes('properties test')).length, 0);
+});
