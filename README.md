@@ -103,6 +103,13 @@ when the MQMD says `MQSTR` in a CCSID mc can read and in hex otherwise;
 `Shift+F3` shows the body decoded as EBCDIC. `F3` on a queue shows its
 attributes.
 
+The MQ world is new, and has been tried against a test queue manager far more
+than against real ones. The first time a pane opens on it, mc says so and asks
+for care on queue managers with production data — browsing changes nothing,
+but `F4`, `F5`, `F6` and `F8` do — and opens it only once that is accepted;
+the answer is kept for every workspace, and Cancel leaves the pane where it
+was.
+
 Put times are shown in this machine's time zone, its name in the Put column's
 title — `Put (CET)` — and beside every time in `F3`; a message put in the other
 half of the year says its own, `CEST`, as summer time is that of each moment.

@@ -17,10 +17,11 @@ import { readTemplateFile, withoutTemplate } from './core/templateFile';
 import { isEbcdicCodepage, looksLikeText } from './core/ebcdic';
 import { fixedRecords, rdwRecords, type Records } from './core/records';
 import { CursorHistory } from './core/cursorHistory';
+import { AskOnce } from './core/askOnce';
 import { describeError, UserFacingError } from './core/errors';
 import { log } from './core/log';
 import {
-  asRememberedPanes, sameLocation, settings,
+  asRememberedPanes, defaultLocalPath, sameLocation, settings,
   type RememberedPane, type RememberedPanes,
 } from './core/settings';
 import type { SessionManager } from './zowe/sessions';
@@ -42,6 +43,8 @@ const COMMAND_HISTORY = 'commandLine.history';
 const COPYBOOKS = 'copybooks.byData';
 /** How many of those are kept; the oldest go first. */
 const COPYBOOKS_KEPT = 200;
+/** Global state: the MQ world's warning has been read and accepted, once for all workspaces. */
+const MQ_ACCEPTED = 'mq.warningAccepted';
 
 /** Where a copybook was found, so Alt+F3 can find it again without the other pane. */
 interface CopybookRef {
@@ -111,6 +114,8 @@ export class CommanderPanel {
 
   private readonly panes: Record<PaneId, PaneState>;
   private readonly queue: TransferQueue;
+  /** The MQ world is new: said before a pane first opens on it, until accepted. */
+  private readonly mqWarning: AskOnce;
   private readonly disposables: vscode.Disposable[] = [];
   private jesTimer?: NodeJS.Timeout;
   /** The last state written, so a JES pane refreshing itself does not rewrite it. */
@@ -221,6 +226,7 @@ export class CommanderPanel {
       return { location, entries: [], cursor, restore: cursor, history, lastByKind };
     };
     this.panes = { left: restore('left'), right: restore('right') };
+    this.mqWarning = new AskOnce(context.globalState, MQ_ACCEPTED, warnAboutMq);
 
     this.queue = new TransferQueue(
       settings.concurrency,
@@ -463,6 +469,12 @@ export class CommanderPanel {
   /** `toFirst`: with nothing to restore, the cursor goes to the first row — where `l` landed. */
   private async refresh(pane: PaneId, toFirst = false): Promise<void> {
     const state = this.panes[pane];
+    // Every way into the MQ world lists it first — Alt+5, a favourite, the
+    // history, a pane that opens where it was left — so this is where it is
+    // asked. Not accepted, the pane goes back where it came from.
+    if (state.location.kind === 'mq' && !(await this.mqWarning.accepted().catch(() => false))) {
+      this.goTo(pane, this.awayFromMq(pane));
+    }
     state.inFlight?.abort();
     const controller = new AbortController();
     state.inFlight = controller;
@@ -520,6 +532,16 @@ export class CommanderPanel {
    * as we go also means a path that failed to list is not what you come back
    * to — only somewhere that actually worked is worth reopening on.
    */
+  /** Where a pane goes when the MQ world's warning is not accepted: where it was, or somewhere that is not MQ. */
+  private awayFromMq(pane: PaneId): PaneLocation {
+    const state = this.panes[pane];
+    if (state.shown && state.shown.kind !== 'mq') return state.shown;
+    const elsewhere = (['local', 'ds', 'uss', 'jes'] as const).map((kind) => state.lastByKind[kind]).find(Boolean);
+    if (elsewhere) return elsewhere;
+    const configured = settings.configuredStartLocation(pane);
+    return configured.kind !== 'mq' ? configured : { kind: 'local', profile: '', path: defaultLocalPath() };
+  }
+
   /**
    * Points a pane somewhere else, bringing back the row the cursor was on there
    * last time. Every location change goes through here — that is what makes the
@@ -1421,6 +1443,29 @@ async function askConflict(name: string, where: string, many: boolean): Promise<
  * primitive. 16 bytes is the amount the CSP spec asks for; base64 keeps it to
  * source-expression characters.
  */
+/**
+ * The MQ world is new, and has been tried against a test queue manager far
+ * more than against real ones: said, once, before a pane first opens on it.
+ * Browsing changes nothing on a queue; what does is named, so that it is
+ * done on production data knowingly or not at all.
+ */
+async function warnAboutMq(): Promise<boolean> {
+  const understood = 'I Understand';
+  const answer = await vscode.window.showWarningMessage(
+    'The MQ world is new, and has not been tested enough yet.',
+    {
+      modal: true,
+      detail: 'Try it against a test queue manager first, and be careful on one that holds production data. '
+        + 'Looking changes nothing: the queue list, the message list and F3 only browse. '
+        + 'What does change a queue manager\'s data is F5 and F6, which put messages; F6 and F8, which take them '
+        + 'off their queue for good; and F4, which gets a message and puts it back with new properties.\n\n'
+        + 'This is asked once. Cancel goes back to where the pane was.',
+    },
+    understood,
+  );
+  return answer === understood;
+}
+
 function nonceOf(bytes: number): string {
   return randomBytes(bytes).toString('base64');
 }

@@ -242,6 +242,7 @@ const CODEPAGES = [
   'IBM-1146', 'IBM-1147', 'IBM-1148', 'IBM-1149', 'ISO8859-1', 'UTF-8',
 ];
 
-function defaultLocalPath(): string {
+/** Where a local pane opens when nothing says otherwise: the workspace, or the home directory. */
+export function defaultLocalPath(): string {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
 }
