@@ -94,7 +94,7 @@ perfectly and then reads every secure value in `zowe.config.json` as empty.
 
 ### MQ
 
-An MQ world is being built: `Alt+5`, or the MQ tab in a pane. A pane is on
+The MQ world, new in 1.5.0: `Alt+5`, or the MQ tab in a pane. A pane is on
 one queue manager and lists its queues — local, alias, remote, model, with
 their depth; `SYSTEM.*` hidden until `Ctrl+F` shows them — and `Enter` on a
 local or alias queue lists the messages on it, browsed, so looking takes
@@ -540,8 +540,8 @@ special case, just `source.readTo()` streaming into `target.writeFrom()`.
 
 ## Status
 
-1.4. All four worlds — local disk, MVS, USS and JES — are written against the
-Zowe v8 API and tested against a real z/OSMF (IBM Z Xplore) with
+1.5. Local disk, MVS, USS and JES are written against the Zowe v8 API and
+tested against a real z/OSMF (IBM Z Xplore) with
 `npm run test:host`, alongside the unit tests for the parts that can lose data
 quietly: the EBCDIC tables, LRECL fitting, transfer-mode choice and error
 parsing. Recall of migrated data sets, which Z Xplore cannot show for want of
@@ -549,6 +549,11 @@ DFSMShsm, has been tried by hand on a z/OS that has it, and works. RSE API
 profiles pass the same `npm run test:host` against a simulated RSE API written
 from IBM's swagger for RSE API 1.1.4, and have since been tried on a real
 mainframe, where they work too.
+
+The MQ world, new in 1.5, is tested against IBM MQ Advanced for Developers in WSL
+(`scripts/mq/setup-wsl.sh`) with its own `npm run test:host` tests, and has
+not yet been used against a queue manager on z/OS, nor with real IMS or CICS
+bridge traffic; it says as much the first time a pane opens on it.
 
 Known limitations:
 

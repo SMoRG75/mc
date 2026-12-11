@@ -1,5 +1,81 @@
 # Changelog
 
+## 1.5.0 — 2026-12-11
+
+A fifth world: IBM MQ. `Alt+5` puts a pane on a queue manager, with its
+queues as folders and their messages as files — browsed, so looking takes
+nothing off a queue — and the F-keys put, copy, move and delete messages as
+they do files. The MQ world is new and has been tried far more against a test
+queue manager than against real ones, so the first time a pane opens on it,
+mc says so.
+
+- **Queues and their messages.** A queue manager is a Zowe profile of type
+  `mqi` — host, port, queue manager, channel, and the user and password in
+  the credential store, TLS if the channel needs it. Its queues are listed
+  with their type, depth, maximum and open handles; `SYSTEM.*` and programs'
+  temporary reply queues stay hidden until `Ctrl+F` asks for them. `Enter` on
+  a queue lists its messages by browsing them: when each was put and by whom,
+  its format, its length and the start of its data. `F3` shows a message's
+  MQMD and its body, as text where the MQMD says `MQSTR` in a CCSID mc can
+  read and in hex otherwise; `Shift+F3` shows it as EBCDIC, and `F3` on a
+  queue its attributes.
+- **MQ support is installed by those who use it.** mc talks MQI through IBM's
+  `ibmmq` package and IBM's MQ client, and ships neither. *Mainframe
+  Commander: Install MQ Support*, in the Command Palette, installs both with
+  npm in `~/.mainframe-commander/mq` (or where `mc.mq.modulePath` says): IBM's
+  free Redistributable Client comes with ibmmq on Windows and Linux x64. It
+  needs Node.js; an MQ pane that finds MQ support missing offers the command,
+  and the README has the steps by hand.
+- **Put, copy, move and delete.** `F5` puts files onto an open queue — text
+  as `MQSTR` in UTF-8, other files with no format — and copies messages to
+  disk byte for byte. Between two MQ panes, even on different queue managers,
+  a message keeps its format, CCSID, encoding, persistence, priority, expiry,
+  CorrelId and reply-to. `F6` moves: a copy, then the original got off. `F8`
+  gets the marked messages off their queue. mc defines, deletes and empties
+  no queues itself.
+- **The headers in front of a body, read for what they are.** A dead-letter
+  header (MQDLH) with why the message died, spelled out, and where it was
+  going; an MQRFH2 with its folders as properties; a transmission header
+  (MQXQH) with where the message is going and the MQMD it was put with; an
+  IMS bridge header (MQIIH) and a CICS bridge header (MQCIH) with what the
+  bridge is to run and, in a reply, how it went. The Format column shows the
+  chain, `DLH › RFH2 › MQSTR`, and the Data column leads with what matters:
+  `UNKNOWN_OBJECT_NAME → APP.ORDERS` on a dead-letter queue, `→ APP.ORDERS
+  at QM2` on a transmission queue, `APPLICATION_ABEND ASRA` for a CICS reply
+  that went wrong. ASCII or EBCDIC, either byte order.
+- **Dead letters and stuck messages go back as they were.** A dead letter
+  copied or moved onto a queue goes on without its dead-letter header, as a
+  dead-letter handler retries one. A message copied off a transmission queue
+  onto an ordinary one goes without its transmission header and with its own
+  MQMD — how messages held behind a channel that is down are delivered by
+  hand; onto a transmission queue it keeps the header, and one without a
+  header is refused there. A file that starts with an MQ header, as a
+  message saved with `F5` does, is put back with that header's format.
+- **`F4` edits a message's properties**, one to a line as name, type and
+  value. MQ cannot change a message where it is, so `Ctrl+S` gets it off the
+  queue and puts it back with the new properties in one unit of work: if the
+  put fails, the message stays as it was. It keeps its MsgId, CorrelId and
+  body. A property put in front of an IMS or CICS bridge header goes in front
+  of it, never between it and the data the bridge reads.
+- **JSON, XML and PCF laid out in `F3`.** A JSON or XML body is shown one
+  member or element to a line, by what its RFH2 says it is or by its first
+  character, numbers and keys exactly as written. A PCF message — the events
+  a queue manager puts on its `SYSTEM.ADMIN.*.EVENT` queues, its statistics
+  and accounting, its command server's replies — is shown one parameter to a
+  line by IBM's names, a value that is one of MQ's constants by its name:
+  `MQIA_Q_TYPE  MQQT_LOCAL (1)`; in the Data column, `Q_FULL: APP.ORDERS` or
+  `COMMAND_MQSC: DELETE_Q APP.OLD by mqm`. `mc.mq.formatBodies: false` shows
+  every body as it came.
+- **Put times in your own time zone.** The queue manager writes them in UTC;
+  the Put column and `F3` show them in this machine's zone, named — `Put
+  (CET)` — and a message from the other half of the year says its own,
+  `CEST`. `mc.mq.timeZone` sets `UTC` or any other zone by its IANA name.
+- **A test queue manager to try it on.** `scripts/mq/setup-wsl.sh` installs
+  IBM MQ Advanced for Developers in WSL with a queue manager, queues, a
+  channel, a transmission queue and a remote queue, and
+  `scripts/mq/put-samples.mjs` puts one message of each kind the pane shows
+  differently.
+
 ## 1.4.1 — 2026-12-08
 
 - **`l` finds a member in a library of thousands, as `L` does in ISPF.** A

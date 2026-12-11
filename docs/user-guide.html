@@ -6,7 +6,7 @@
 <meta name="description" content="A user's guide to Mainframe Commander, a dual-pane file manager for z/OS in VS Code: what you need, how to start, the keys you'll use most, and useful settings.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Mainframe Commander Guide">
-<meta property="og:description" content="A dual-pane file manager for z/OS in VS Code: your PC on one side, data sets, USS files or jobs on the other, and the same F-keys everywhere.">
+<meta property="og:description" content="A dual-pane file manager for z/OS in VS Code: your PC on one side, data sets, USS files, jobs or IBM MQ queues on the other, and the same F-keys everywhere.">
 <meta property="og:image" content="https://raw.githubusercontent.com/SMoRG75/mc/master/images/icon.png">
 <title>Mainframe Commander Guide</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -141,7 +141,7 @@ ul { margin: 0; padding-left: 1.2em; display: flex; flex-direction: column; gap:
 .caption { font-size: 14px; color: var(--muted); }
 
 /* Lists of needs and steps */
-.needs { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.needs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 12px; }
 .need { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .need p { font-size: 15px; color: var(--muted); }
 .steps { list-style: none; counter-reset: s; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 14px; }
@@ -182,7 +182,7 @@ footer { color: var(--muted); font-size: 14px; border-top: 1px solid var(--line)
 <header>
   <div class="eyebrow">VS Code extension · z/OS</div>
   <h1>Mainframe Commander</h1>
-  <p class="lede">Two panes side by side, F-keys to move things between them. Your PC on one side, your data sets, USS files or jobs on the other, and the same keys work everywhere.</p>
+  <p class="lede">Two panes side by side, F-keys to move things between them. Your PC on one side, your data sets, USS files, jobs or MQ queues on the other, and the same keys work everywhere.</p>
 </header>
 
 <section aria-label="What it looks like">
@@ -192,7 +192,7 @@ footer { color: var(--muted); font-size: 14px; border-top: 1px solid var(--line)
     <div class="m-panes">
       <div class="m-pane m-local">
         <div class="m-head">
-          <span class="m-seg"><span class="on">Local</span><span>DS</span><span>USS</span><span>JES</span></span>
+          <span class="m-seg"><span class="on">Local</span><span>DS</span><span>USS</span><span>JES</span><span>MQ</span></span>
         </div>
         <div class="m-path">C:\work\jcl</div>
         <div class="m-row m-cols"><span class="sorted">Name ▲</span><span>Ext</span><span class="r">Size</span><span>Date</span><span>Attr</span></div>
@@ -209,7 +209,7 @@ footer { color: var(--muted); font-size: 14px; border-top: 1px solid var(--line)
       <div class="m-pane m-members inactive">
         <div class="m-head">
           <span class="m-pill">prod ★ <span class="v">▾</span></span>
-          <span class="m-seg"><span>Local</span><span class="on">DS</span><span>USS</span><span>JES</span></span>
+          <span class="m-seg"><span>Local</span><span class="on">DS</span><span>USS</span><span>JES</span><span>MQ</span></span>
           <span class="m-seg views"><span class="saved on">My JCL</span></span>
         </div>
         <div class="m-path">MYUSER.JCL</div>
@@ -233,7 +233,7 @@ footer { color: var(--muted); font-size: 14px; border-top: 1px solid var(--line)
   </div>
   </div>
   <p class="shot-note">Swipe sideways to see the whole panel.</p>
-  <p class="caption">Each pane shows one of four places: <strong>Local</strong> (your PC), <strong>DS</strong> (data sets and PDS members), <strong>USS</strong> (z/OS Unix files) or <strong>JES</strong> (your jobs, with their output as files).</p>
+  <p class="caption">Each pane shows one of five places: <strong>Local</strong> (your PC), <strong>DS</strong> (data sets and PDS members), <strong>USS</strong> (z/OS Unix files), <strong>JES</strong> (your jobs, with their output as files) or <strong>MQ</strong> (an IBM MQ queue manager's queues, with their messages as files).</p>
 </section>
 
 <section>
@@ -252,6 +252,10 @@ footer { color: var(--muted); font-size: 14px; border-top: 1px solid var(--line)
       <p>If your profile is of type <code>rse</code> rather than <code>zosmf</code>, install IBM's RSE plug-in for Zowe once:</p>
       <div class="cfg short"><pre>zowe plugins install @ibm/rse-api-for-zowe-cli</pre><button class="copy" type="button">Copy</button></div>
     </div>
+    <div class="need">
+      <h3>For MQ only</h3>
+      <p>Run <em>Mainframe Commander: Install MQ Support</em> from the Command Palette once. It installs IBM's MQ package and MQ client with npm, so it needs <a href="https://nodejs.org/">Node.js</a>; the <a href="https://github.com/SMoRG75/mc#mq">README</a> has the steps by hand. And a Zowe profile for the queue manager, as described under <a href="#mq">IBM MQ</a> below.</p>
+    </div>
   </div>
   <p>Both connection types do everything, including TSO commands. Console commands are the one exception: they need a z/OSMF connection.</p>
 </section>
@@ -260,7 +264,7 @@ footer { color: var(--muted); font-size: 14px; border-top: 1px solid var(--line)
   <h2>Getting started</h2>
   <ol class="steps">
     <li><div>Open Mainframe Commander with <kbd>Ctrl+Shift+Alt+M</kbd> (<kbd>Cmd+Shift+Alt+M</kbd> on a Mac), or run <em>Mainframe Commander: Open</em> from the Command Palette.</div></li>
-    <li><div>At the top of each pane, pick a connection and a place: Local, DS, USS or JES. <kbd>Alt+1</kbd> to <kbd>Alt+4</kbd> switch between them.</div></li>
+    <li><div>At the top of each pane, pick a connection and a place: Local, DS, USS, JES or MQ. <kbd>Alt+1</kbd> to <kbd>Alt+5</kbd> switch between them.</div></li>
     <li><div>Move with the arrow keys, open with <kbd>Enter</kbd>, go up with <kbd>Backspace</kbd>, and jump to the other pane with <kbd>Tab</kbd>.</div></li>
     <li><div>Press <kbd>F1</kbd> whenever you forget a key. It lists every shortcut.</div></li>
   </ol>
@@ -305,6 +309,37 @@ footer { color: var(--muted); font-size: 14px; border-top: 1px solid var(--line)
   </ul>
 </section>
 
+<section id="mq">
+  <h2>IBM MQ</h2>
+  <p class="note"><strong>New, and not yet tested much.</strong> The MQ world has been tried far more against a test queue manager than against real ones. Try it on a test queue manager first, and take care on one that holds production data: looking changes nothing, but <kbd>F4</kbd>, <kbd>F5</kbd>, <kbd>F6</kbd> and <kbd>F8</kbd> do. Mainframe Commander says so the first time a pane opens on MQ.</p>
+  <p>A queue manager is a Zowe profile of type <code>mqi</code>, in the same <code>zowe.config.json</code> as your other profiles. Ask whoever looks after MQ for the host, port and channel; the user and password go in the credential store, as for any other profile (<code>zowe config secure</code>):</p>
+  <div class="cfg"><pre><span class="k">"mqt1"</span>: {
+  "type": "mqi",
+  "properties": {
+    "host": "mvs1.example.com",
+    "port": 1414,
+    "queueManager": "MQT1",
+    "channel": "MC.SVRCONN"
+  },
+  "secure": ["user", "password"]
+}</pre><button class="copy" type="button">Copy</button></div>
+  <p><kbd>Alt+5</kbd> puts a pane on it. Its queues are folders, their messages files, and the keys do what they do elsewhere:</p>
+  <div class="keys">
+    <div class="row"><div><kbd>Enter</kbd></div><div>The messages on a queue, browsed: listing them takes nothing off the queue</div></div>
+    <div class="row"><div><kbd>Ctrl+F</kbd></div><div>Show <code>SYSTEM.*</code> queues too, such as the <code>SYSTEM.ADMIN.*.EVENT</code> queues</div></div>
+    <div class="row"><div><kbd>F3</kbd> <kbd>Shift+F3</kbd></div><div>A message's descriptor and body · its body as EBCDIC. On a queue, its attributes</div></div>
+    <div class="row"><div><kbd>F4</kbd></div><div>Edit a message's properties; <kbd>Ctrl+S</kbd> gets it off the queue and puts it back with them, in one unit of work</div></div>
+    <div class="row"><div><kbd>F5</kbd></div><div>Messages to a folder as files, files onto a queue as messages, or messages to another queue, even on another queue manager</div></div>
+    <div class="row"><div><kbd>F6</kbd> <kbd>F8</kbd></div><div>Move messages to another queue · take them off their queue for good</div></div>
+  </div>
+  <ul>
+    <li><strong>Headers are read for you.</strong> A dead letter says why it died and where it was going; a message on a transmission queue where it is going; a reply from the CICS bridge whether it abended. The Format column shows the chain of headers, such as <code>DLH › RFH2 › MQSTR</code>.</li>
+    <li><strong>Events and statistics are readable.</strong> The queue manager's own messages — events, statistics, command replies — are shown a value to a line by name, and the Data column says what happened: <code>Q_FULL: APP.ORDERS</code>.</li>
+    <li><strong>Dead letters go back as they were.</strong> Copy one from the dead-letter queue to where it was going, and it goes without the dead-letter header. A message stuck on a transmission queue copies to an ordinary queue as it was first put.</li>
+    <li><strong>Put times are in your own time zone</strong>, named at the top of the column: <code>Put (CET)</code>.</li>
+  </ul>
+</section>
+
 <section>
   <h2>Useful settings</h2>
   <p>Open VS Code's settings with <kbd>Ctrl+,</kbd> and search for <em>Mainframe Commander</em>, or paste the lines below into <code>settings.json</code> via <em>Preferences: Open User Settings (JSON)</em>. Replace the profile names and filters with your own.</p>
@@ -315,7 +350,7 @@ footer { color: var(--muted); font-size: 14px; border-top: 1px solid var(--line)
 <span class="k">"mc.panes.left"</span>:  { "kind": "ds",  "profile": "test", "path": "MYUSER.*" },
 <span class="c">// Right pane: your jobs on the same system</span>
 <span class="k">"mc.panes.right"</span>: { "kind": "jes", "profile": "test", "path": "" }</pre><button class="copy" type="button">Copy</button></div>
-    <p><code>kind</code> is <code>local</code>, <code>ds</code>, <code>uss</code> or <code>jes</code>; <code>profile</code> is the name of your Zowe connection, and empty means your default one. Normally each pane reopens where you left it; this setting is for forcing a fixed start. Put the two panes on <code>test</code> and <code>prod</code> and F5 copies between the two systems.</p>
+    <p><code>kind</code> is <code>local</code>, <code>ds</code>, <code>uss</code>, <code>jes</code> or <code>mq</code>; <code>profile</code> is the name of your Zowe connection, and empty means your default one. Normally each pane reopens where you left it; this setting is for forcing a fixed start. Put the two panes on <code>test</code> and <code>prod</code> and F5 copies between the two systems.</p>
   </div>
 
   <div class="setting">
@@ -361,6 +396,8 @@ footer { color: var(--muted); font-size: 14px; border-top: 1px solid var(--line)
 <span class="k">"mc.confirmDelete"</span>: true,    <span class="c">// ask before F8; turn off only if you are sure</span>
 <span class="k">"mc.list.pageSize"</span>: 1000,    <span class="c">// how many rows a listing fetches at a time</span>
 <span class="k">"mc.commandLine.historySize"</span>: 25, <span class="c">// commands remembered between sessions; 0 for none</span>
+<span class="k">"mc.mq.timeZone"</span>: "local",   <span class="c">// MQ put times: "local", "UTC", or a zone such as "America/New_York"</span>
+<span class="k">"mc.mq.formatBodies"</span>: true, <span class="c">// lay out JSON, XML and MQ events in F3; false shows them as they came</span>
 <span class="k">"mc.log.level"</span>: "info"       <span class="c">// "debug" while chasing a problem</span></pre><button class="copy" type="button">Copy</button></div>
     <ul>
       <li><em>Mainframe Commander: Switch Theme</em> flips between the standard look, which follows your VS Code colours, and neon.</li>
