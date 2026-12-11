@@ -2,10 +2,7 @@
 //
 //   node scripts/make-icon.mjs
 //
-// Drawn here rather than kept only as a PNG so it can be changed without
-// measuring pixels: every shape is a rounded rectangle, sampled 8×8 per pixel
-// for smooth edges. The sizes are the ones the hand-drawn 1.0 icon had, with
-// the panes run down to the same margin at the bottom as at the top.
+// Sample each rounded rectangle 8 x 8 times per pixel for smooth edges.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,20 +11,19 @@ import * as zlib from 'node:zlib';
 const SIZE = 128;
 const SAMPLES = 8;
 
-const BACKGROUND = [21, 27, 39];
-const ACTIVE = [166, 186, 152];     // the active pane's frame, and its cursor row
-const ACTIVE_TEXT = [228, 227, 228];
-const INACTIVE = [148, 149, 155];
-const INACTIVE_TEXT = [136, 138, 144];
+const BACKGROUND = [7, 14, 39];
+const ACTIVE_TEXT = [252, 252, 255];
+const INACTIVE_TEXT = [144, 209, 255];
 
-const PANE = { top: 15, bottom: 113, width: 45, stroke: 3.5, radius: 7 };
-const PANES_AT = [16, 67];
-const ROW = { first: 28, pitch: 11, height: 5, inset: 9 };
-/** Where each row ends, counted from the pane's left edge; 7 rows fill a pane. */
-const LEFT_ROWS = [35, 29, 38, 26, 32, 36, 23];
-const RIGHT_ROWS = [38, 26, 32, 35, 29, 33, 22];
-/** The row the cursor is on in the active pane. */
-const CURSOR = 1;
+function gradient(top, bottom) {
+  return (y) => {
+    const t = Math.max(0, Math.min(1, (y - 19) / 90));
+    return top.map((value, i) => value + (bottom[i] - value) * t);
+  };
+}
+
+const MINT = gradient([94, 249, 174], [0, 237, 216]);
+const BLUE = gradient([50, 201, 255], [0, 139, 255]);
 
 /** A rounded rectangle: [x0, x1) × [y0, y1), corners of radius r. */
 const rect = (x0, y0, x1, y1, r) => ({ x0, y0, x1, y1, r });
@@ -48,14 +44,19 @@ const frame = (outer, stroke, color) => layers.push({
 });
 
 fill(rect(4, 4, 124, 124, 20), BACKGROUND);
-PANES_AT.forEach((left, pane) => {
-  const active = pane === 0;
-  frame(rect(left, PANE.top, left + PANE.width, PANE.bottom, PANE.radius), PANE.stroke, active ? ACTIVE : INACTIVE);
-  (active ? LEFT_ROWS : RIGHT_ROWS).forEach((end, row) => {
-    const top = ROW.first + row * ROW.pitch;
-    const color = !active ? INACTIVE_TEXT : row === CURSOR ? ACTIVE : ACTIVE_TEXT;
-    fill(rect(left + ROW.inset, top, left + end, top + ROW.height, ROW.height / 2), color);
-  });
+frame(rect(13, 19, 62.5, 109, 10), 5, MINT);
+frame(rect(65.5, 19, 115, 109, 10), 5, BLUE);
+
+[33, 24, 33, 24].forEach((width, row) => {
+  const top = 35.5 + row * 16.5;
+  fill(rect(74, top, 74 + width, top + 7, 3.5), INACTIVE_TEXT);
+  if (row === 1) {
+    // Selected file in the active pane.
+    fill(rect(20, top - 2, 55, top + 9, 4), [87, 249, 166]);
+    fill(rect(25, top + 1.75, 43, top + 5.25, 1.75), BACKGROUND);
+  } else {
+    fill(rect(21, top, row === 2 ? 47.5 : 54, top + 7, 3.5), ACTIVE_TEXT);
+  }
 });
 
 const pixels = Buffer.alloc(SIZE * SIZE * 4);
@@ -74,8 +75,9 @@ for (let y = 0; y < SIZE; y++) {
       }
       const cover = hits / (SAMPLES * SAMPLES);
       if (cover === 0) continue;
+      const rgb = typeof color === 'function' ? color(y + 0.5) : color;
       const out = cover + a * (1 - cover);
-      [r, g, b] = [r, g, b].map((v, i) => (color[i] * cover + v * a * (1 - cover)) / out);
+      [r, g, b] = [r, g, b].map((v, i) => (rgb[i] * cover + v * a * (1 - cover)) / out);
       a = out;
     }
     pixels.set([r, g, b, a * 255].map(Math.round), (y * SIZE + x) * 4);
