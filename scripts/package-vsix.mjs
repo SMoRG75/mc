@@ -56,14 +56,12 @@ if (binaries.length === 0) {
 }
 
 /*
- * ibmmq is native too, with its binaries in the one package the same way. A
- * platform without one gets a pane that says the MQ panes do not run there,
- * which is right for an Intel Mac and wrong for Windows or Linux x64.
+ * ibmmq is the user's to install, with IBM's MQ client, by Install MQ Support:
+ * a devDependency here, for its constants in the tests, and never shipped. As
+ * a dependency again it would go into the package without anyone deciding so.
  */
-for (const platform of ['win32-x64', 'linux-x64', 'darwin-arm64']) {
-  if (!exists('node_modules/ibmmq/prebuilds', platform, 'ibmmq.node')) {
-    problems.push(`No ibmmq binary for ${platform} in node_modules/ibmmq/prebuilds — the MQ panes would not load there.`);
-  }
+if (manifest.dependencies?.ibmmq) {
+  problems.push('ibmmq is a dependency in package.json. It is the user\'s to install, with Install MQ Support: keep it in devDependencies.');
 }
 
 /* Things the Marketplace shows but will not refuse a package over. */

@@ -221,16 +221,44 @@ the command server and needs `+inq` and the command queue; browsing needs
 to the connection gets nothing more with the same credentials, as a z/OSMF
 401 does, since on z/OS each attempt is a failed logon.
 
-It talks MQI through the [`ibmmq`](https://www.npmjs.com/package/ibmmq)
-package, which needs the IBM MQ C client on the machine VS Code runs on. mc does not ship the client: it is
-IBM's code under IBM's licence, and 45 MB zipped even trimmed. IBM gives it away as the
-*Redistributable Client*, and `ibmmq` looks for it in
+MQ support is installed separately, by those who use MQ. The panes talk MQI
+through IBM's [`ibmmq`](https://www.npmjs.com/package/ibmmq) package, which
+needs IBM's MQ C client on the machine VS Code runs on, and mc ships neither:
+the client is IBM's code under IBM's licence, and the two are 45 MB zipped.
+*Mainframe Commander: Install MQ Support*, in the Command Palette, installs
+both. It runs `npm install ibmmq@2` in `~/.mainframe-commander/mq` — outside
+the extension, so it outlives its updates; `mc.mq.modulePath` names another
+folder — and ibmmq's install script downloads IBM's free *Redistributable
+Client* from ibm.com and unpacks it beside the package, on Windows and Linux
+x64. It needs Node.js with npm. An MQ pane that finds MQ support missing says
+so, and offers the command.
+
+By hand, it is the same three steps. The `allowScripts` line is for npm 12
+and later, which run no install script a project has not allowed, and without
+it ibmmq comes without its client; older npm ignores it. On Windows:
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.mainframe-commander\mq" | Out-Null; Set-Location "$HOME\.mainframe-commander\mq"
+'{ "private": true, "allowScripts": { "ibmmq": true } }' | Set-Content package.json
+npm install ibmmq@2
+```
+
+On Linux or macOS:
+
+```bash
+mkdir -p ~/.mainframe-commander/mq && cd ~/.mainframe-commander/mq
+echo '{ "private": true, "allowScripts": { "ibmmq": true } }' > package.json
+npm install ibmmq@2
+```
+
+An ibmmq without a client of its own — installed with `MQIJS_NOREDIST` set,
+or behind a proxy that keeps the download from ibm.com from happening — uses
+an MQ client installed the usual way: `ibmmq` looks for it in
 `C:\Program Files\IBM\MQ\bin64` on Windows and `/opt/mqm/lib64` on Linux.
 Unpacked there on Windows, the folder is not on PATH, which the client's DLLs
 need to find one another; mc puts it there itself (or
-`%MQ_INSTALLATION_PATH%\bin64`, when that is set).
-
-On Windows, in a PowerShell run as administrator:
+`%MQ_INSTALLATION_PATH%\bin64`, when that is set). The Redistributable Client
+goes there, on Windows in a PowerShell run as administrator:
 
 ```powershell
 $v = '10.0.1.0'

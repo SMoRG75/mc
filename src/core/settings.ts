@@ -47,6 +47,7 @@ export const settings = {
   binaryExtensions: (): readonly string[] => settings.get('transfer.binaryExtensions', []),
   mqFormatBodies: (): boolean => settings.get('mq.formatBodies', true),
   mqTimeZone: (): string => settings.get('mq.timeZone', 'local'),
+  mqModulePath: (): string => settings.get('mq.modulePath', ''),
   concurrency: (): number => settings.get('transfer.concurrency', 3),
   confirmDelete: (): boolean => settings.get('confirmDelete', true),
   skipDialog: (): boolean => settings.get('transfer.skipDialog', false),

@@ -18,6 +18,7 @@ import { isEbcdicCodepage, looksLikeText } from './core/ebcdic';
 import { fixedRecords, rdwRecords, type Records } from './core/records';
 import { CursorHistory } from './core/cursorHistory';
 import { AskOnce } from './core/askOnce';
+import { MqNotInstalled } from './mq/client';
 import { describeError, UserFacingError } from './core/errors';
 import { log } from './core/log';
 import {
@@ -116,6 +117,8 @@ export class CommanderPanel {
   private readonly queue: TransferQueue;
   /** The MQ world is new: said before a pane first opens on it, until accepted. */
   private readonly mqWarning: AskOnce;
+  /** Install MQ Support offered once a session, not on every listing that finds it missing. */
+  private mqInstallOffered = false;
   private readonly disposables: vscode.Disposable[] = [];
   private jesTimer?: NodeJS.Timeout;
   /** The last state written, so a JES pane refreshing itself does not rewrite it. */
@@ -518,20 +521,24 @@ export class CommanderPanel {
         state.entries = [];
       }
       this.post({ type: 'error', pane, message, detail });
+      if (err instanceof MqNotInstalled) this.offerMqInstall();
     } finally {
       if (!controller.signal.aborted) this.post({ type: 'busy', pane, busy: false });
     }
   }
 
-  /**
-   * Keeps where the panes are pointing, so the next session opens there.
-   *
-   * Written on every listing that succeeded rather than when the panel closes:
-   * VS Code is usually shut down with the panel still open, and nothing
-   * guarantees an async write started from `onDidDispose` ever finishes. Saving
-   * as we go also means a path that failed to list is not what you come back
-   * to — only somewhere that actually worked is worth reopening on.
-   */
+  /** The MQ world without ibmmq: a button to install it, beside the pane's own message. */
+  private offerMqInstall(): void {
+    if (this.mqInstallOffered) return;
+    this.mqInstallOffered = true;
+    const install = 'Install MQ Support';
+    void vscode.window.showInformationMessage(
+      'The MQ panes need IBM\'s ibmmq package and MQ client, which are installed separately.', install,
+    ).then((choice) => {
+      if (choice === install) void vscode.commands.executeCommand('mc.installMq');
+    });
+  }
+
   /** Where a pane goes when the MQ world's warning is not accepted: where it was, or somewhere that is not MQ. */
   private awayFromMq(pane: PaneId): PaneLocation {
     const state = this.panes[pane];
@@ -586,6 +593,15 @@ export class CommanderPanel {
     this.post({ type: 'commandHistory', lines });
   }
 
+  /**
+   * Keeps where the panes are pointing, so the next session opens there.
+   *
+   * Written on every listing that succeeded rather than when the panel closes:
+   * VS Code is usually shut down with the panel still open, and nothing
+   * guarantees an async write started from `onDidDispose` ever finishes. Saving
+   * as we go also means a path that failed to list is not what you come back
+   * to — only somewhere that actually worked is worth reopening on.
+   */
   private rememberPanes(): void {
     const state: RememberedPanes = {
       left: this.rememberedPane('left'),

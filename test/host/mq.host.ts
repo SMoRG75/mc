@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { PassThrough, Readable } from 'node:stream';
 import type * as Mq from 'ibmmq';
 import type { Entry } from '../../src/core/provider';
-import { mqi, mqProfile, profileConnections } from '../../src/mq/client';
+import { configureMqModule, mqi, mqProfile, profileConnections, resolveIbmmq } from '../../src/mq/client';
 import { PCF, encodeCommand } from '../../src/mq/pcf';
 import { MqProvider } from '../../src/providers/mqProvider';
 import type { PaneLocation } from '../../src/shared/protocol';
@@ -18,6 +18,9 @@ import { collector, options, sessions, signal } from './host';
 
 const PROFILE = process.env.MC_HOST_MQ_PROFILE ?? '';
 const QUEUE = process.env.MC_HOST_MQ_QUEUE ?? '';
+/** A folder ibmmq was installed in as Install MQ Support does; the repository's own otherwise. */
+const MODULE = process.env.MC_HOST_MQ_MODULE ?? '';
+if (MODULE) configureMqModule(() => MODULE);
 
 const connections = profileConnections(sessions);
 const mq = new MqProvider(connections, { pageSize: () => 5000, binaryExtensions: () => ['.bin'] });
@@ -129,6 +132,17 @@ async function ours(): Promise<{ at: PaneLocation; entries: Entry[] }> {
     && (e.ref as { message?: { md: { correlId: Buffer } } }).message?.md.correlId.equals(correlId));
   return { at, entries: mine };
 }
+
+test('ibmmq is the one installed where mc.mq.modulePath says, when the test is given one', (t) => {
+  if (!MODULE) {
+    t.skip('MC_HOST_MQ_MODULE names no folder ibmmq was installed in; the repository\'s own is used');
+    return;
+  }
+  const where = resolveIbmmq(MODULE);
+  assert.ok(where, `ibmmq is installed in ${MODULE}`);
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  assert.equal(mqi(), require(where), 'and it is the one the panes use');
+});
 
 test('the profile selector lists the mqi profile, host and all', async () => {
   const profile = (await sessions.profiles()).find((p) => p.name === PROFILE);

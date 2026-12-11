@@ -21,6 +21,11 @@
 //   MC_HOST_MQ_QUEUE    A local queue on it the MQ tests may put messages on.
 //                       They take off again only the ones they put, by their
 //                       CorrelId; DEV.QUEUE.1 on the WSL test queue manager.
+//   MC_HOST_MQ_REMOTE   A remote queue definition whose transmission queue
+//                       no channel empties, for the transmission-queue test.
+//   MC_HOST_MQ_MODULE   A folder ibmmq was installed in, as Install MQ Support
+//                       does, to test with that one and the MQ client it
+//                       fetched rather than the repository's own.
 //
 // At least one of MC_HOST_PDS and MC_HOST_USS_DIR is needed for the z/OS
 // tests; the tests for the other are skipped. JES is only ever read. The MQ

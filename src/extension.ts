@@ -12,7 +12,8 @@ import { DsProvider } from './providers/dsProvider';
 import { UssProvider } from './providers/ussProvider';
 import { JesProvider } from './providers/jesProvider';
 import { MqProvider } from './providers/mqProvider';
-import { profileConnections, type MqConnections } from './mq/client';
+import { configureMqModule, profileConnections, type MqConnections } from './mq/client';
+import { installMqSupport } from './mqSupport';
 
 export function activate(context: vscode.ExtensionContext): void {
   // Its own entry in the Output panel's list. How much goes into it is
@@ -38,6 +39,8 @@ export function activate(context: vscode.ExtensionContext): void {
   providers.register(new JesProvider(sessions, { defaultOwner: settings.jesOwner }));
   // Queue managers keep their connections in the same Zowe team configuration,
   // as `mqi` profiles.
+  // ibmmq is the user's, installed where `mc.mq.modulePath` says.
+  configureMqModule(settings.mqModulePath);
   const mq = profileConnections(sessions);
   mqConnections = mq;
   providers.register(new MqProvider(mq, {
@@ -55,6 +58,8 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     channel,
     vscode.commands.registerCommand('mc.showLog', () => channel.show(true)),
+    // IBM's ibmmq and MQ client, which mc does not ship, fetched with npm on request.
+    vscode.commands.registerCommand('mc.installMq', () => installMqSupport(() => CommanderPanel.profilesChanged())),
     // Two themes, so switching is a toggle rather than a picker. It goes
     // through the setting, which the open panel is already listening to.
     vscode.commands.registerCommand('mc.toggleTheme', () => (

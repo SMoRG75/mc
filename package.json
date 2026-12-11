@@ -69,6 +69,10 @@
       {
         "command": "mc.toggleTheme",
         "title": "Mainframe Commander: Switch Theme"
+      },
+      {
+        "command": "mc.installMq",
+        "title": "Mainframe Commander: Install MQ Support"
       }
     ],
     "menus": {
@@ -460,6 +464,11 @@
           "default": true,
           "description": "F3 on an MQ message lays out a body that is JSON or XML one element to a line, indented. Only the view changes: F5 copies the bytes as they are on the queue."
         },
+        "mc.mq.modulePath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "The folder IBM MQ support is installed in: IBM's `ibmmq` package, in its `node_modules`, with the MQ client its install script fetches. Empty means `~/.mainframe-commander/mq`. *Mainframe Commander: Install MQ Support* installs it in this folder with npm; to install it by hand instead, the README says how, under MQ."
+        },
         "mc.mq.timeZone": {
           "type": "string",
           "default": "local",
@@ -540,8 +549,7 @@
     "vscode:prepublish": "npm run typecheck && npm test && npm run package"
   },
   "dependencies": {
-    "@zowe/secrets-for-zowe-sdk": "^8.38.0",
-    "ibmmq": "^2.1.10"
+    "@zowe/secrets-for-zowe-sdk": "^8.38.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.3",
@@ -552,6 +560,7 @@
     "@zowe/zos-files-for-zowe-sdk": "^8.43.0",
     "@zowe/zos-jobs-for-zowe-sdk": "^8.43.0",
     "esbuild": "^0.28.2",
+    "ibmmq": "^2.1.10",
     "typescript": "^7.0.2"
   },
   "overrides": {

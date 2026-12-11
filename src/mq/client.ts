@@ -8,13 +8,19 @@
  * what it does return, and has no MsgId on a put. MQI is the same API MQ
  * Explorer and every MQ tool use.
  *
- * `ibmmq` needs IBM's MQ C client on the machine, which mc does not ship (see
- * README, "MQ"), and it looks for it the moment it is loaded — so it is loaded
- * on the first MQ request, not with the extension, and its absence is a
- * sentence in the pane rather than an extension that will not start.
+ * Neither `ibmmq` nor the MQ C client it needs ships with mc (see README,
+ * "MQ"): the user installs them, with *Install MQ Support* or by hand, in a
+ * folder of their own — `~/.mainframe-commander/mq` unless `mc.mq.modulePath`
+ * says otherwise — where `npm install ibmmq` puts IBM's Redistributable
+ * Client beside it. `ibmmq` looks for the client the moment it is loaded, so
+ * it is loaded on the first MQ request, not with the extension, and either one
+ * missing is a sentence in the pane rather than an extension that will not
+ * start.
  */
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
+import { createRequire } from 'node:module';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import type * as Mq from 'ibmmq';
 import { CredentialsRefused, UserFacingError } from '../core/errors';
@@ -29,15 +35,68 @@ type MqModule = typeof Mq;
 
 let loaded: MqModule | undefined;
 
-/** `ibmmq`, loaded the first time it is needed. A failure is not kept: install the client and try again. */
+/** The major version of `ibmmq` mc is written and tested against. */
+export const IBMMQ_MAJOR = 2;
+
+/** Where MQ support is installed unless `mc.mq.modulePath` says otherwise: outside the extension, so it outlives its updates. */
+export function defaultModuleFolder(): string {
+  return path.join(os.homedir(), '.mainframe-commander', 'mq');
+}
+
+let moduleFolder: () => string = () => '';
+
+/** Where to look for `ibmmq`: the setting, read each time, as it may change. Empty means the default folder. */
+export function configureMqModule(folder: () => string): void {
+  moduleFolder = folder;
+}
+
+/** The folder `ibmmq` is looked for in now: `mc.mq.modulePath`, or the default. */
+export function mqModuleFolder(): string {
+  return moduleFolder().trim() || defaultModuleFolder();
+}
+
+/**
+ * The `ibmmq` installed in `folder` — in its `node_modules` — as a path to
+ * require, or undefined when there is none there.
+ */
+export function resolveIbmmq(folder: string): string | undefined {
+  try {
+    return createRequire(path.join(folder, 'package.json')).resolve('ibmmq');
+  } catch {
+    return undefined;
+  }
+}
+
+/** Neither the user's folder nor the extension has `ibmmq`: *Install MQ Support* is the way out. */
+export class MqNotInstalled extends UserFacingError {
+  constructor(folder: string) {
+    super(
+      'MQ support is not installed.',
+      'The MQ panes need IBM\'s ibmmq package, and the IBM MQ client it brings along, which Mainframe '
+      + 'Commander does not ship. Run "Mainframe Commander: Install MQ Support" from the Command Palette '
+      + '(Ctrl+Shift+P): it installs both with npm, which needs Node.js. Or install them yourself, as the '
+      + `README says under "MQ". mc looks in ${folder} (mc.mq.modulePath). After that, press F2.`,
+    );
+    this.name = 'MqNotInstalled';
+  }
+}
+
+/** `ibmmq`, loaded the first time it is needed. A failure is not kept: install it and try again. */
 export function mqi(): MqModule {
   if (loaded) return loaded;
-  findClientOnWindows();
+  const folder = mqModuleFolder();
+  // The user's own installation first; then one beside the extension, which
+  // is where it is while mc is developed and tested, and never in a .vsix.
+  const where = resolveIbmmq(folder) ?? resolveBundled();
+  if (!where) throw new MqNotInstalled(folder);
+  // An ibmmq that fetched its own client loads that one, and finds the DLLs it
+  // needs beside it; an installed client on PATH as well could lend it DLLs of
+  // another version. Only without one of its own is an installed one sought.
+  if (!fs.existsSync(path.join(packageFolder(where), 'redist'))) findClientOnWindows();
   try {
-    // A plain require on purpose: esbuild leaves `ibmmq` external, since it is
-    // a native module, and it must not be loaded before this.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    loaded = require('ibmmq') as MqModule;
+    loaded = require(where) as MqModule;
+    checkVersion(where);
     return loaded;
   } catch (err) {
     // ibmmq throws a plain { message } when the client will not load.
@@ -51,13 +110,53 @@ export function mqi(): MqModule {
         + 'macOS on Apple silicon and AIX only.',
       );
     }
+    // ibmmq is there, and the client it loads is not: npm did not run its
+    // install script, which fetches the client — npm 12 runs none unless
+    // allowed — or there is no Redistributable Client for this platform.
     throw new UserFacingError(
       'The IBM MQ client is not installed on this machine.',
-      'The MQ panes need IBM\'s MQ C client — free, as the "Redistributable Client" — in '
-      + (process.platform === 'win32' ? 'C:\\Program Files\\IBM\\MQ' : '/opt/mqm')
-      + '. The README, under "MQ", has the commands that put it there. After that, press F2.\n\n'
-      + text,
+      `ibmmq is installed (${packageFolder(where)}), but not IBM's MQ C client it needs. `
+      + (process.platform === 'darwin'
+        ? 'IBM has no Redistributable Client for macOS: install the IBM MQ client for macOS, as the README says under "MQ".'
+        : 'Run "Mainframe Commander: Install MQ Support" again: it lets npm run ibmmq\'s install script, which '
+          + 'fetches the client. Or install IBM\'s free Redistributable Client in '
+          + (process.platform === 'win32' ? 'C:\\Program Files\\IBM\\MQ' : '/opt/mqm')
+          + ', as the README says under "MQ".')
+      + ' After that, press F2.\n\n' + text,
     );
+  }
+}
+
+/** `ibmmq` as the extension itself can find it — in development, its own node_modules. */
+function resolveBundled(): string | undefined {
+  try {
+    return require.resolve('ibmmq');
+  } catch {
+    return undefined;
+  }
+}
+
+/** The folder of the package `main` is the entry point of: where its package.json is. */
+function packageFolder(main: string): string {
+  let dir = path.dirname(main);
+  for (let up = 0; up < 4 && !fs.existsSync(path.join(dir, 'package.json')); up++) dir = path.dirname(dir);
+  return dir;
+}
+
+/** Says in the log which `ibmmq` was loaded, and warns of a major version mc has not been tested with. */
+function checkVersion(main: string): void {
+  const dir = packageFolder(main);
+  let version = 'unknown';
+  try {
+    version = String((JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) as { version?: unknown }).version);
+  } catch {
+    // No package.json to read: the version stays unknown, and that is all.
+  }
+  const client = fs.existsSync(path.join(dir, 'redist')) ? 'with the MQ client it fetched' : 'with an installed MQ client';
+  log.info(`MQ: ibmmq ${version} from ${dir}, ${client}.`);
+  if (Number(version.split('.')[0]) !== IBMMQ_MAJOR) {
+    log.warn(`MQ: ibmmq ${version} is not version ${IBMMQ_MAJOR}, which Mainframe Commander is tested with; `
+      + `if the MQ panes misbehave, install ibmmq@${IBMMQ_MAJOR} instead.`);
   }
 }
 
