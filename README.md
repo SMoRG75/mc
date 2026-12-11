@@ -568,3 +568,59 @@ Copyright © 2026 ubi.dk - Søren Andersen. Released under EPL-2.0, like the res
 The extension bundles the Zowe SDKs (EPL-2.0) and their dependencies. Their
 licenses, and where to get the Zowe source, are in `dist/THIRD-PARTY-NOTICES.txt`,
 which every build regenerates and the `.vsix` includes.
+
+## Disclaimer and Limitation of Liability
+
+Mainframe Commander (MC) is provided "AS IS" and "AS AVAILABLE", without
+warranties or conditions of any kind, whether express, implied or statutory, to
+the fullest extent permitted by applicable law.
+
+Although reasonable efforts are made to ensure the quality, reliability and
+correctness of the software, no guarantee is given that Mainframe Commander is
+free from defects, errors or unintended behaviour.
+
+Use of Mainframe Commander is at your own risk.
+
+Mainframe Commander interacts directly with local and remote systems and may
+perform operations that permanently modify, overwrite, move or delete data.
+
+To the fullest extent permitted by applicable law, the author, copyright holder,
+publisher, developers and contributors shall not be held liable for any direct,
+indirect, incidental, special, consequential or other damages arising out of or
+in connection with the installation, use, misuse or inability to use Mainframe
+Commander, including but not limited to:
+
+- Loss, corruption, deletion or unintended modification of data.
+- Incorrect, incomplete or interrupted file transfers.
+- Errors related to character encoding, record formats, data conversion or truncation.
+- Unintended execution of commands, jobs or system operations.
+- Loss of availability, business interruption or system downtime.
+- Loss of revenue, profits or business opportunities.
+- Costs associated with data recovery, restoration or system repair.
+- Failures caused by defects in Mainframe Commander, third-party components,
+  external services or connected systems.
+
+These limitations apply regardless of the legal basis of the claim, even if the
+possibility of such damages has been communicated in advance.
+
+### User Responsibilities
+
+Users are responsible for:
+
+- Maintaining adequate, verified and recoverable backups of important data.
+- Verifying the selected environment, connection profile, source and destination
+  before performing operations.
+- Ensuring that appropriate permissions and security controls are in place.
+- Testing the software in a non-production environment before using it with
+  production or business-critical data.
+- Verifying the integrity and correctness of data following transfers,
+  conversions or modifications.
+- Complying with applicable organisational policies, security requirements and
+  change management procedures.
+
+Nothing in this disclaimer excludes or limits any liability or statutory rights
+that cannot lawfully be excluded or limited under applicable law.
+
+This disclaimer supplements, and does not replace or modify, the terms of the
+Eclipse Public License 2.0 (EPL-2.0) under which Mainframe Commander is
+distributed.
