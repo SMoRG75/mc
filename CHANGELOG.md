@@ -2,13 +2,32 @@
 
 ## 1.5.1 — 2026-12-13
 
-- F5 and F6 detect a transfer onto the same file through a different path
-  or data set filter. Auto mode follows the original filename throughout.
-- F6 removes local and USS directories only when empty. Source libraries
-  stay in place after their members move.
-- Shift+F6 includes the local file extension and asks before overwriting.
-- F4 tracks MQ messages by both MsgId and CorrelId when the queue changes.
-- F3 and F4 can open members and data sets located past the first page.
+[Release notes](https://github.com/SMoRG75/mc/releases/tag/v1.5.1) ·
+[Changes since 1.5.0](https://github.com/SMoRG75/mc/compare/v1.5.0...v1.5.1)
+
+### Transfers and renames
+
+- **Copying or moving onto the source.** `F5` and `F6` now skip a file
+  when the destination resolves to the same file, even through a relative
+  path or two different data set filters on the same profile.
+- **Move cleanup.** `F6` removes local and USS directories only if they
+  are still empty when the delete runs. A file arriving during cleanup
+  stays in place. **Source PDS libraries are kept** after their members
+  move because the host cannot enforce that check for a library.
+- **Local renames.** `Shift+F6` now includes the extension in the proposed
+  filename and asks before replacing an existing file.
+- **Automatic transfer mode.** `F5` and `F6` choose text or binary once
+  per source file. Moving `backup.zip` to `backup` in Auto mode keeps the
+  transfer binary even though the destination has no extension.
+
+### Editors
+
+- **IBM MQ properties.** `F4` identifies a message by both `MsgId` and
+  `CorrelId`. If the message disappears or another message has the same
+  pair, `Ctrl+S` stops without replacing a different message.
+- **Located data sets and members.** After a command such as `l CPY2500`,
+  `F3` and `F4` look up the selected entry by its exact ID. Entries beyond
+  the first page no longer produce a spurious `FileNotFound` error.
 
 ## 1.5.0 — 2026-12-11
 
