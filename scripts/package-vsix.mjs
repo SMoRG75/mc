@@ -77,15 +77,6 @@ if (problems.length > 0) {
   process.exit(1);
 }
 
-/*
- * dist/ is emptied first because esbuild writes into it without clearing it.
- * A watch session leaves source maps behind that the production build does not
- * emit and does not overwrite, and .vscodeignore deliberately lets everything
- * under dist/ through — so they ship. Anything else left over from an older
- * build would ship the same way.
- */
-fs.rmSync(path.join(root, 'dist'), { recursive: true, force: true });
-
 const result = spawnSync(
   process.execPath,
   [path.join(root, 'node_modules/@vscode/vsce/vsce'), 'package', ...process.argv.slice(2)],

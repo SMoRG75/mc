@@ -9,8 +9,8 @@ out/**
 scripts/**
 esbuild.mjs
 tsconfig.json
-# The package is built in the repository root; it must not land inside the next one.
-*.vsix
+# Exclude previous packages and renamed backup copies.
+*.vsix*
 **/*.map
 # The logo as delivered; the panel uses the scaled copy built into dist/webview.
 images/ubidklogosmall.png
@@ -29,4 +29,3 @@ node_modules/**
 !node_modules/@zowe/secrets-for-zowe-sdk/lib/index.js
 !node_modules/@zowe/secrets-for-zowe-sdk/src/keyring/index.js
 !node_modules/@zowe/secrets-for-zowe-sdk/prebuilds/*.node
-!dist/**

@@ -1,10 +1,17 @@
 // Build script for both bundles: the extension (Node, CommonJS) and the
 // webview (browser, ESM). Run with --watch during development.
+import { rmSync } from 'node:fs';
 import * as esbuild from 'esbuild';
 import { noticesPlugin } from './scripts/notices.mjs';
 
 const production = process.argv.includes('--production');
 const watch = process.argv.includes('--watch');
+
+// esbuild leaves old files in place. Start every production build clean,
+// including when vsce invokes it directly through vscode:prepublish.
+if (production) {
+  rmSync(new URL('./dist', import.meta.url), { recursive: true, force: true });
+}
 
 /** @type {import('esbuild').BuildOptions} */
 const common = {
