@@ -417,9 +417,10 @@ class App {
         // suggestion is quoted: it is already the complete name.
         const location = pane.location;
         const dataset = location?.kind === 'ds' && isDatasetFilter(location.path);
+        const current = entry.renameName ?? entry.name;
         const name = await prompt(
-          `Rename ${entry.name}`,
-          dataset ? `'${entry.name}'` : entry.name,
+          `Rename ${current}`,
+          dataset ? `'${current}'` : current,
           dataset ? 'Without apostrophes your user id goes in front as the first qualifier.' : '',
         );
         if (!name) return;

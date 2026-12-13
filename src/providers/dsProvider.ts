@@ -98,6 +98,18 @@ export class DsProvider implements PaneProvider {
       : this.listMembers(host, loc.path, limit, signal, options?.locate);
   }
 
+  /** A located row may be thousands of members past the first page. */
+  async lookup(loc: PaneLocation, id: string, signal: AbortSignal): Promise<Entry | undefined> {
+    const host = await this.sessions.host(this.kind, loc.profile);
+    signal.throwIfAborted();
+    if (!isFilter(loc.path) && (!id.startsWith(`${loc.path}(`) || !id.endsWith(')'))) return undefined;
+    const listing = isFilter(loc.path)
+      ? await this.listDataSets(host, loc.path || this.defaultFilter(host.session), 1, signal, { from: id, label: id })
+      : await this.listMembers(host, loc.path, 1, signal, { from: id.slice(loc.path.length + 1, -1), label: id });
+    // A start key can return the next entry if the requested one disappeared.
+    return listing.entries.find((e) => e.dto.id === id);
+  }
+
   /**
    * `l` as in ISPF. Inside a PDS a member name to start from, or with `*` or
    * `%` a pattern of them; at the data set level a name to start from, which
@@ -647,6 +659,11 @@ export class DsProvider implements PaneProvider {
         + `management classes, which the routines have already accepted once.\n\n${message}`,
       ), { cause: err });
     }
+  }
+
+  sameFile(entry: Entry, target: PaneLocation, name: string): boolean {
+    // At catalog level the filter is only a view. The name is already absolute.
+    return qualify(entry.ref as DsRef).toUpperCase() === targetOf(target, name).trim().toUpperCase();
   }
 
   /** Inside a PDS, a name is the member it becomes. */

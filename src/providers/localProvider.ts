@@ -56,6 +56,7 @@ export class LocalProvider implements PaneProvider {
         dto: {
           id: fullPath,
           name: base,
+          renameName: dirent.name,
           kind: isDirectory ? 'dir' : dirent.isSymbolicLink() ? 'link' : 'file',
           size: isDirectory ? undefined : stat?.size,
           sortKey: `${isDirectory ? '0' : '1'}${base.toLowerCase()}`,
@@ -152,9 +153,29 @@ export class LocalProvider implements PaneProvider {
     }
   }
 
-  async rename(_loc: PaneLocation, entry: Entry, newName: string): Promise<void> {
-    const ref = entry.ref as LocalRef;
-    await fs.rename(ref.fullPath, path.join(path.dirname(ref.fullPath), newName));
+  async removeEmptyFolder(_loc: PaneLocation, entry: Entry): Promise<void> {
+    await fs.rmdir((entry.ref as LocalRef).fullPath);
+  }
+
+  async sameFile(entry: Entry, target: PaneLocation, name: string): Promise<boolean> {
+    const from = (entry.ref as LocalRef).fullPath;
+    const to = path.join(target.path, name);
+    if (this.nameKey(target, path.resolve(from)) === this.nameKey(target, path.resolve(to))) return true;
+    // A pane may reach the same directory through a symlink or a junction.
+    const dest = await statIfPresent(to);
+    if (!dest) return false;
+    const src = await fs.lstat(from, { bigint: true });
+    return src.dev === dest.dev && src.ino === dest.ino;
+  }
+
+  async rename(
+    _loc: PaneLocation, entry: Entry, newName: string, confirmOverwrite?: (name: string) => Promise<boolean>,
+  ): Promise<void> {
+    const from = (entry.ref as LocalRef).fullPath;
+    const to = path.join(path.dirname(from), newName);
+    if (from === to) return;
+    if (await statIfPresent(to) && !await confirmOverwrite?.(newName)) return;
+    await fs.rename(from, to);
   }
 
   async folder(loc: PaneLocation, name: string): Promise<{ location: PaneLocation; created: boolean }> {
@@ -178,6 +199,16 @@ export class LocalProvider implements PaneProvider {
   async create(loc: PaneLocation, name: string): Promise<string> {
     await fs.mkdir(path.join(loc.path, name), { recursive: false });
     return name;
+  }
+}
+
+/** A dangling symlink is still an existing directory entry. */
+async function statIfPresent(file: string) {
+  try {
+    return await fs.lstat(file, { bigint: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    return undefined;
   }
 }
 

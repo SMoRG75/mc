@@ -370,7 +370,7 @@ test('F4 edits a message\'s properties: Ctrl+S replaces it, same MsgId and body,
   };
   const form = mq.editForm;
   const before = await find();
-  const msgId = before.entry.dto.id;
+  const entryId = before.entry.dto.id;
   assert.match(form.name(before.at, before.entry), /\.properties$/);
   const text = await form.read(before.at, before.entry, signal());
   assert.match(text, /^usr\.Color {2}string {2}red$/m);
@@ -382,8 +382,8 @@ test('F4 edits a message\'s properties: Ctrl+S replaces it, same MsgId and body,
   );
   const after = await find();
   assert.equal(after.count, before.count, 'replaced, not added to');
-  assert.equal(after.entry.dto.id, msgId, 'it keeps its MsgId');
-  const md = (after.entry.ref as { message: { md: { priority: number } } }).message.md;
+  assert.equal(after.entry.dto.id, entryId, 'it keeps its MsgId and CorrelId');
+  const md = (after.entry.ref as { message: { md: { priority: number; msgId: Buffer } } }).message.md;
   assert.equal(md.priority, 7);
   const page = String(await mq.read(after.at, after.entry, options({ mode: 'auto' }), signal()));
   assert.match(page, /^  usr\.Color  blue$/m);
@@ -398,7 +398,7 @@ test('F4 edits a message\'s properties: Ctrl+S replaces it, same MsgId and body,
     let handle: Mq.HMSG | undefined;
     mod.CrtMh(hConn, new mod.MQCMHO(), (err, mh) => { if (!err) handle = mh; });
     const got = new mod.MQMD();
-    got.MsgId = Buffer.from(msgId, 'hex');
+    got.MsgId = Buffer.from(md.msgId);
     const gmo = new mod.MQGMO();
     gmo.Options = MQC.MQGMO_BROWSE_FIRST | MQC.MQGMO_NO_WAIT | MQC.MQGMO_PROPERTIES_IN_HANDLE;
     gmo.MatchOptions = MQC.MQMO_MATCH_MSG_ID;

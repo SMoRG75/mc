@@ -7,6 +7,8 @@ import type { Entry, PaneProvider } from '../src/core/provider';
 import { TransferQueue, type TransferRequest } from '../src/core/transferQueue';
 import { planCopy, removeMovedFolders, type ConflictAnswer, type CopyRequest } from '../src/core/treeCopy';
 import { LocalProvider } from '../src/providers/localProvider';
+import { UssProvider } from '../src/providers/ussProvider';
+import type { SessionManager } from '../src/zowe/sessions';
 import type { PaneLocation, TransferOptions } from '../src/shared/protocol';
 
 const options = (over: Partial<TransferOptions> = {}): TransferOptions => ({
@@ -55,7 +57,7 @@ async function entries(dir: string, ...names: string[]): Promise<Entry[]> {
 
 function request(over: Partial<CopyRequest> & Pick<CopyRequest, 'sourceLoc' | 'targetLoc' | 'entries'>): CopyRequest {
   return {
-    source: local, target: local, options: options(), move: false,
+    source: local, target: local, options: options(), move: false, binaryExtensions: [],
     ask: async () => assert.fail('nothing should have been asked'),
     signal: new AbortController().signal,
     ...over,
@@ -252,4 +254,87 @@ test('the queue says when every transfer it was given is over, a cancelled one i
 test('an empty move is over at once', async () => {
   const queue = new TransferQueue(() => 1, () => {}, () => {});
   await queue.enqueue([]);
+});
+
+test('F6 refuses a relative spelling of the source even with overwrite enabled', async () => {
+  const root = await tree({ 'demo.txt': 'only copy' }, ['sub']);
+  for (const [dir, destination] of [[root, './*'], [path.join(root, 'sub'), '../*']] as const) {
+    const plan = await planCopy(request({
+      sourceLoc: at(root), targetLoc: at(dir), entries: await entries(root, 'demo.txt'), move: true,
+      options: options({ destination, onConflict: 'overwrite' }),
+    }));
+    assert.equal(plan.requests.length, 0);
+    assert.match(plan.problems.join(), /onto itself/);
+  }
+});
+
+test('F6 leaves a file arriving between the empty check and directory removal', async () => {
+  const from = await tree({}, ['src']);
+  const plan = await planCopy(request({
+    sourceLoc: at(from), targetLoc: at(await tree()), entries: await entries(from, 'src'), move: true,
+  }));
+  const racing = new LocalProvider(() => 2);
+  racing.list = async (...args) => {
+    const listing = await local.list(...args);
+    await fs.writeFile(path.join(from, 'src', 'late'), 'keep');
+    return listing;
+  };
+  const kept = await removeMovedFolders(racing, plan.moved, new AbortController().signal);
+  assert.deepEqual(await contents(from), { 'src/': '', 'src/late': 'keep' });
+  assert.match(kept.join(), /src: kept/);
+});
+
+test('Shift+F6 suggests the full local filename and requires consent before replacing a file', async () => {
+  const dir = await tree({ 'demo.txt': 'A', demo: 'B' });
+  const [file] = await entries(dir, 'demo.txt');
+  assert.equal(file!.dto.renameName, 'demo.txt');
+  const asked: string[] = [];
+  await local.rename(at(dir), file!, 'demo', async (name) => { asked.push(name); return false; });
+  assert.deepEqual(asked, ['demo']);
+  assert.deepEqual(await contents(dir), { 'demo.txt': 'A', demo: 'B' });
+  await local.rename(at(dir), file!, 'demo', async () => true);
+  assert.deepEqual(await contents(dir), { demo: 'A' });
+});
+
+test('Auto uses each original filename even when the destination extension changes', async () => {
+  const from = await tree({ 'data.ZIP': 'binary', 'readme.txt': 'text' });
+  const to = await tree();
+  const plan = await planCopy(request({
+    sourceLoc: at(from), targetLoc: at(to), entries: await entries(from, 'data.ZIP', 'readme.txt'),
+    options: options({ mode: 'auto', destination: '*.out' }), binaryExtensions: ['.zip'],
+  }));
+  assert.deepEqual(plan.requests.map((r) => [r.name, r.options.mode]), [['data.ZIP.out', 'binary'], ['readme.txt.out', 'text']]);
+});
+
+test('USS normalizes relative names and uses non-recursive removal only for move cleanup', async () => {
+  const flags: boolean[] = [];
+  const sessions = {
+    host: async () => ({ session: {}, api: { Delete: {
+      ussFile: async (_session: unknown, _path: string, recursive: boolean) => flags.push(recursive),
+    } } }),
+    fileService: (_session: unknown, run: () => unknown) => run(),
+  } as unknown as SessionManager;
+  const uss = new UssProvider(sessions, { pageSize: () => 10, binaryExtensions: () => [] });
+  const loc: PaneLocation = { kind: 'uss', profile: 'LPAR1', path: '/u' };
+  const entry: Entry = {
+    dto: { id: '/u/src', name: 'src', kind: 'dir', cells: {} }, ref: { path: '/u/src', isDirectory: true },
+  };
+  assert.ok(uss.sameFile(entry, loc, 'other/../src'));
+  await uss.removeEmptyFolder(loc, entry);
+  await uss.remove(loc, [entry]);
+  assert.deepEqual(flags, [false, true]);
+});
+
+test('move cleanup never falls back to deleting a whole library', async () => {
+  let deleted = false;
+  const source = {
+    list: async () => ({ entries: [] }),
+    remove: async () => { deleted = true; },
+  } as unknown as PaneProvider;
+  const parentLoc: PaneLocation = { kind: 'ds', profile: 'LPAR1', path: 'USER.*' };
+  const inside = { ...parentLoc, path: 'USER.LIB' };
+  const entry: Entry = { dto: { id: inside.path, name: inside.path, kind: 'dir', cells: {} }, ref: {} };
+  const kept = await removeMovedFolders(source, [{ entry, parentLoc, inside }], new AbortController().signal);
+  assert.equal(deleted, false);
+  assert.match(kept.join(), /USER.LIB: kept/);
 });

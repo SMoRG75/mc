@@ -197,6 +197,7 @@ test('F5 of local files into the PDS catches two that would be one member, and c
   const listing = await local.list({ kind: 'local', profile: '', path: dir }, signal(), { all: true });
 
   const plan = await planCopy({
+    binaryExtensions: ['.bin'],
     source: local, sourceLoc: { kind: 'local', profile: '', path: dir },
     target: ds, targetLoc: inside, entries: listing.entries,
     options: options({ mode: 'auto' }), move: false,
@@ -217,6 +218,7 @@ test('F5 of the PDS to local disk makes a folder with a file per member', async 
 
   const to = await fs.mkdtemp(path.join(os.tmpdir(), 'mc-host-'));
   const plan = await planCopy({
+    binaryExtensions: ['.bin'],
     source: ds, sourceLoc: filter, target: local, targetLoc: { kind: 'local', profile: '', path: to },
     entries: [entry], options: options({ mode: 'auto' }), move: false,
     ask: async () => undefined, signal: signal(),

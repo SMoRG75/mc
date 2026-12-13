@@ -137,6 +137,7 @@ test('a copy asks before allocating VB for a long-lined file, and takes FB 80 qu
     const listing = await local.list(sourceLoc, signal);
     const asked: { name: string; file: NewFile }[] = [];
     const plan = await planCopy({
+      binaryExtensions: [],
       source: local, sourceLoc, target: host.ds, targetLoc: filter,
       entries: listing.entries, options: options({ destination: 'USER.*' }), move: false,
       ask: async () => assert.fail('nothing is there to conflict with'),
@@ -168,6 +169,7 @@ test('a file whose allocation is cancelled is left out, and one that is there is
     const sourceLoc = { kind: 'local' as const, profile: '', path: root };
     const listing = await local.list(sourceLoc, signal);
     const plan = await planCopy({
+      binaryExtensions: [],
       source: local, sourceLoc, target: host.ds, targetLoc: filter,
       entries: listing.entries, options: options({ destination: 'USER.*', onConflict: 'overwrite' }), move: false,
       ask: async () => assert.fail('overwrite was chosen'),

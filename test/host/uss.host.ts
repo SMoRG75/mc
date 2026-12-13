@@ -155,6 +155,7 @@ test('a local tree copies to USS and back unchanged, folders and all', async () 
 
   const source = (await local.list(localAt(from), signal(), { all: true })).entries;
   const up = await planCopy({
+    binaryExtensions: settings.binaryExtensions(),
     source: local, sourceLoc: localAt(from), target: uss, targetLoc: here, entries: source,
     options: options({ mode: 'auto' }), move: false, ask: async () => undefined, signal: signal(),
   });
@@ -163,6 +164,7 @@ test('a local tree copies to USS and back unchanged, folders and all', async () 
 
   const back = await fs.mkdtemp(path.join(os.tmpdir(), 'mc-host-'));
   const down = await planCopy({
+    binaryExtensions: settings.binaryExtensions(),
     source: uss, sourceLoc: here, target: local, targetLoc: localAt(back),
     entries: [await entry('mct-tree')], options: options({ mode: 'auto' }), move: false,
     ask: async () => undefined, signal: signal(),
@@ -185,6 +187,7 @@ test('a local tree moved to USS and back leaves nothing behind on either trip', 
   await fs.writeFile(path.join(from, 'mct-move', 'deep', 'b.txt'), 'b\n');
 
   const up = await planCopy({
+    binaryExtensions: settings.binaryExtensions(),
     source: local, sourceLoc: localAt(from), target: uss, targetLoc: here,
     entries: (await local.list(localAt(from), signal(), { all: true })).entries,
     options: options({ mode: 'auto' }), move: true, ask: async () => undefined, signal: signal(),
@@ -196,6 +199,7 @@ test('a local tree moved to USS and back leaves nothing behind on either trip', 
 
   const back = await fs.mkdtemp(path.join(os.tmpdir(), 'mc-host-'));
   const down = await planCopy({
+    binaryExtensions: settings.binaryExtensions(),
     source: uss, sourceLoc: here, target: local, targetLoc: localAt(back),
     entries: [await entry('mct-move')], options: options({ mode: 'auto' }), move: true,
     ask: async () => undefined, signal: signal(),

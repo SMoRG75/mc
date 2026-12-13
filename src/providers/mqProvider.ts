@@ -118,7 +118,7 @@ export class MqProvider implements PaneProvider {
       const ref = editable(entry);
       // Read before anything is fetched: a typing mistake costs no round trip.
       const properties = parseProperties(text);
-      const { body } = await this.body(loc, ref, signal);
+      const { body } = await this.body(loc, ref, signal, true);
       const { md } = ref.message;
       const rewritten = rewriteProperties(body, md, properties);
       if (!rewritten.changed) return;
@@ -218,7 +218,7 @@ export class MqProvider implements PaneProvider {
     const seen = new Map<string, number>();
     const counts = new Map<string, number>();
     for (const message of messages) {
-      const key = `${hex(message.md.msgId)}/${hex(message.md.correlId)}`;
+      const key = messageKey(message);
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     let bytes = 0;
@@ -227,7 +227,7 @@ export class MqProvider implements PaneProvider {
       return {
         ref: {
           kind: 'message', queue, message,
-          twin: (counts.get(`${hex(message.md.msgId)}/${hex(message.md.correlId)}`) ?? 0) > 1,
+          twin: (counts.get(messageKey(message)) ?? 0) > 1,
         },
         dto: {
           id: messageId(message, seen),
@@ -357,11 +357,11 @@ export class MqProvider implements PaneProvider {
   }
 
   private async body(
-    loc: PaneLocation, ref: Extract<MqRef, { kind: 'message' }>, signal: AbortSignal,
+    loc: PaneLocation, ref: Extract<MqRef, { kind: 'message' }>, signal: AbortSignal, requireUnique = false,
   ): Promise<{ body: Buffer; qmgr: string }> {
     const { message } = ref;
     return this.connections.run(loc.profile, async (c) => ({
-      body: (await c.read(ref.queue, message.md.msgId, message.md.correlId, message.length, signal)).body,
+      body: (await c.read(ref.queue, message.md.msgId, message.md.correlId, message.length, signal, requireUnique)).body,
       qmgr: c.info.name,
     }), signal);
   }
@@ -524,14 +524,14 @@ async function collect(source: Readable, signal: AbortSignal): Promise<Buffer> {
   return Buffer.concat(chunks, length);
 }
 
-/**
- * Unique within the listing, and the same in the next one for the same
- * message, which a position is not: the editor finds the message again by it
- * after the queue has moved on. A MsgId is unique unless an application chose
- * it, so a repeat gets a counter.
- */
+/** Use the same two fields for editor identity that MQGET matches. */
+function messageKey(message: BrowsedMessage): string {
+  return `${hex(message.md.msgId)}:${hex(message.md.correlId)}`;
+}
+
+/** Only uneditable twins need a counter to distinguish their rows. */
 function messageId(message: BrowsedMessage, seen: Map<string, number>): string {
-  const id = hex(message.md.msgId);
+  const id = messageKey(message);
   const count = seen.get(id) ?? 0;
   seen.set(id, count + 1);
   return count === 0 ? id : `${id}~${count}`;

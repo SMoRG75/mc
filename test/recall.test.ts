@@ -113,6 +113,7 @@ test('a migrated data set says so, and a copy leaves it out instead of recalling
 
   const to = await fs.mkdtemp(path.join(os.tmpdir(), 'mc-recall-'));
   const plan = await planCopy({
+    binaryExtensions: [],
     source: ds as PaneProvider, sourceLoc: loc,
     target: new LocalProvider(() => 100), targetLoc: { kind: 'local', profile: '', path: to },
     entries: [migrated],

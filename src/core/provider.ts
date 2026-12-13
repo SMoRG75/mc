@@ -169,6 +169,9 @@ export interface PaneProvider {
 
   list(loc: PaneLocation, signal: AbortSignal, options?: ListOptions): Promise<Listing>;
 
+  /** Direct lookup for entries that can be reached beyond the first page. */
+  lookup?(loc: PaneLocation, id: string, signal: AbortSignal): Promise<Entry | undefined>;
+
   /** The location one level up, or undefined when already at the root. */
   parent(loc: PaneLocation): PaneLocation | undefined;
 
@@ -288,6 +291,9 @@ export interface PaneProvider {
    */
   nameKey?(loc: PaneLocation, name: string): string;
 
+  /** Compare actual endpoints on the same profile, even across different pane paths. */
+  sameFile?(entry: Entry, target: PaneLocation, name: string): boolean | Promise<boolean>;
+
   /**
    * A file's lines, read through once — for a copy to shape what it lands in.
    * Undefined for something that is not text. Left out where reading a file
@@ -308,7 +314,10 @@ export interface PaneProvider {
 
   remove(loc: PaneLocation, entries: Entry[]): Promise<void>;
 
-  rename(loc: PaneLocation, entry: Entry, newName: string): Promise<void>;
+  /** F6 cleanup must fail if a new child arrived after the last listing. */
+  removeEmptyFolder?(loc: PaneLocation, entry: Entry): Promise<void>;
+
+  rename(loc: PaneLocation, entry: Entry, newName: string, confirmOverwrite?: (name: string) => Promise<boolean>): Promise<void>;
 
   /**
    * F7: allocate a dataset, make a directory, create an empty member.
@@ -350,4 +359,13 @@ export class ProviderRegistry {
     }
     return provider;
   }
+}
+
+/** Look up the row behind an editor URI or a remembered copybook. */
+export async function findEntry(
+  provider: PaneProvider, loc: PaneLocation, id: string, signal: AbortSignal,
+): Promise<Entry | undefined> {
+  if (provider.lookup) return provider.lookup(loc, id, signal);
+  const listing = await provider.list(loc, signal);
+  return listing.entries.find((e) => e.dto.id === id);
 }

@@ -5,7 +5,7 @@ import {
   type ClientMessage, type DatasetSpec, type HostMessage, type ListingDto, type PaneId, type PaneKind,
   type PaneLocation, type SearchHitDto, type SearchQuery, type TransferJobDto, type TransferOptions,
 } from './shared/protocol';
-import type { Entry, Locate, NewFile, PaneProvider, ProviderRegistry } from './core/provider';
+import { findEntry, type Entry, type Locate, type NewFile, type PaneProvider, type ProviderRegistry } from './core/provider';
 import { asHistory, trimmed, withCommand } from './shared/commandHistory';
 import { TransferQueue, type TransferRequest } from './core/transferQueue';
 import { planCopy, removeMovedFolders, type ConflictAnswer, type MovedFolder } from './core/treeCopy';
@@ -357,7 +357,9 @@ export class CommanderPanel {
 
         case 'rename': {
           const entry = this.entry(msg.pane, msg.entryId);
-          await this.provider(msg.pane).rename(this.panes[msg.pane].location, entry, msg.newName);
+          const loc = this.panes[msg.pane].location;
+          await this.provider(msg.pane).rename(loc, entry, msg.newName, async (name) =>
+            (await askConflict(name, loc.path, false))?.answer === 'overwrite');
           await this.refresh(msg.pane);
           break;
         }
@@ -803,7 +805,7 @@ export class CommanderPanel {
     const plan = await planCopy({
       source, sourceLoc, target, targetLoc,
       entries: entryIds.map((id) => this.entry(from, id)),
-      options, move,
+      options, move, binaryExtensions: settings.binaryExtensions(),
       ask: (name, where, many) => askConflict(name, target.label(where), many),
       allocate: (name, _where, file) => this.askAllocation(name, file),
       signal: new AbortController().signal,
@@ -1133,8 +1135,9 @@ export class CommanderPanel {
 
   /** A remembered copybook's row, listed afresh: the pane it came from has moved on. */
   private async findEntry(ref: CopybookRef): Promise<Entry> {
-    const listing = await this.providers.get(ref.location.kind).list(ref.location, new AbortController().signal);
-    const entry = listing.entries.find((e) => e.dto.id === ref.entryId);
+    const entry = await findEntry(
+      this.providers.get(ref.location.kind), ref.location, ref.entryId, new AbortController().signal,
+    );
     if (!entry) {
       throw new UserFacingError(
         `The copybook last used for this, ${ref.name}, is not there any more.`,

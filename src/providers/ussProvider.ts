@@ -177,6 +177,15 @@ export class UssProvider implements PaneProvider {
     return items.some((item) => item.name === name);
   }
 
+  sameFile(entry: Entry, target: PaneLocation, name: string): boolean {
+    return normalize((entry.ref as UssRef).path) === normalize(join(target.path, name));
+  }
+
+  async removeEmptyFolder(loc: PaneLocation, entry: Entry): Promise<void> {
+    const { session, api } = await this.sessions.host(this.kind, loc.profile);
+    await this.sessions.fileService(session, () => api.Delete.ussFile(session, (entry.ref as UssRef).path, false));
+  }
+
   async remove(loc: PaneLocation, entries: Entry[]): Promise<void> {
     const { session, api } = await this.sessions.host(this.kind, loc.profile);
     for (const entry of entries) {

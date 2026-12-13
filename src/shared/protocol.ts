@@ -39,6 +39,8 @@ export type EntryKind = 'up' | 'dir' | 'file' | 'link';
 /** One row in a pane. `cells` is keyed by the column ids the provider declared. */
 export interface EntryDto {
   id: string;
+  /** Full filename when the pane shows its extension in a separate column. */
+  renameName?: string;
   name: string;
   kind: EntryKind;
   cells: Record<string, string>;

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import { Readable } from 'node:stream';
 import assert from 'node:assert/strict';
-import { describeMqError, mqProfile, type MqProfile } from '../src/mq/client';
+import { describeMqError, MqConnection, mqProfile, type MqProfile } from '../src/mq/client';
 import { decodeCcsid } from '../src/mq/codepages';
 import {
   hexDump, preview, putTime, putTimestamp, renderMessage, zoneNow, type BrowsedMessage, type MessageDescriptor,
@@ -318,4 +318,54 @@ test('messages are put and deleted inside a queue; on the list, queues are only 
   );
   await assert.rejects(provider.write(), /cannot be changed/);
   await assert.rejects(provider.remove(at(''), []), /does not delete queues/);
+});
+
+test('a saved MQ entry id never switches to a different CorrelId when the first message goes', async () => {
+  const first = browsed(Buffer.from('one'), { correlId: Buffer.alloc(24, 1) });
+  const second = browsed(Buffer.from('two'), { correlId: Buffer.alloc(24, 2) });
+  const messages = [first, second];
+  const connections = {
+    run: (_profile: string, use: (c: unknown) => unknown) => use({
+      browse: async () => ({ messages, more: false }), info: { name: 'QM1' },
+    }),
+  } as unknown as MqConnections;
+  const provider = new MqProvider(connections, { pageSize: () => 10, binaryExtensions: () => [] });
+  const loc = { kind: 'mq' as const, profile: 'qm1', path: 'queue=DEV.QUEUE.1' };
+  const list = async () => (await provider.list(loc, new AbortController().signal)).entries;
+  const before = await list();
+  messages.shift();
+  const after = await list();
+  assert.ok(!after.some((e) => e.dto.id === before[0]!.dto.id));
+  assert.equal(after[0]!.dto.id, before[1]!.dto.id);
+  messages.push(second);
+  const twins = await list();
+  assert.notEqual(twins[0]!.dto.id, twins[1]!.dto.id);
+  for (const twin of twins) assert.throws(() => provider.editForm.name(loc, twin), /same MsgId and CorrelId/);
+});
+
+test('saving properties checks for a second MQ match beyond the visible page', async () => {
+  const calls: number[] = [];
+  let second = 2079; // truncated second match
+  const mq = {
+    MQC: { MQGMO_BROWSE_FIRST: 1, MQGMO_BROWSE_NEXT: 2, MQMO_MATCH_MSG_ID: 4, MQMO_MATCH_CORREL_ID: 8 },
+    MQOD: class {}, MQMD: class {}, MQGMO: class {},
+    Open: (_conn: unknown, _od: unknown, _options: number, done: (err: null, handle: object) => void) => done(null, {}),
+    Close: (_handle: unknown, _options: number, done: () => void) => done(),
+    GetSync: (
+      _handle: unknown, _md: unknown, gmo: { Options: number; MatchOptions: number }, _b: Buffer,
+      done: (err: { mqrc: number } | null, length: number) => void,
+    ) => {
+      const browse = gmo.Options & 3; // FIRST or NEXT, ignoring the property flags
+      calls.push(browse);
+      assert.equal(gmo.MatchOptions, 12);
+      done(browse === 1 ? null : { mqrc: second }, 1);
+    },
+  };
+  const connection: MqConnection = Object.assign(Object.create(MqConnection.prototype), { mq });
+  const { msgId, correlId } = md();
+  const read = () => connection.read('DEV.Q', msgId, correlId, 1, new AbortController().signal, true);
+  await assert.rejects(read(), /same MsgId and CorrelId/);
+  second = 2033; // no other match
+  assert.equal((await read()).body.length, 1);
+  assert.deepEqual(calls, [1, 2, 1, 2]);
 });
