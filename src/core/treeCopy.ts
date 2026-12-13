@@ -1,6 +1,7 @@
 import { sameLocation, type DatasetSpec, type PaneLocation, type TransferOptions } from '../shared/protocol';
 import type { Entry, NewFile, PaneProvider } from './provider';
 import type { TransferRequest } from './transferQueue';
+import { resolveMode } from './text';
 import { describeError } from './errors';
 
 export type ConflictAnswer = { answer: 'overwrite' | 'skip'; all: boolean };
@@ -12,6 +13,7 @@ export interface CopyRequest {
   targetLoc: PaneLocation;
   entries: Entry[];
   options: TransferOptions;
+  binaryExtensions: readonly string[];
   move: boolean;
   /**
    * Asked about each name that is already at the target when `onConflict` is
@@ -94,7 +96,8 @@ class Planner {
 
   constructor(private readonly request: CopyRequest) {
     const { source, sourceLoc, target, targetLoc } = request;
-    this.sameWorld = source.kind === target.kind && sourceLoc.profile === targetLoc.profile;
+    this.sameWorld = source.kind === target.kind
+      && (source.kind === 'local' || sourceLoc.profile === targetLoc.profile);
   }
 
   async add(
@@ -116,15 +119,17 @@ class Planner {
     entry: Entry, sourceLoc: PaneLocation, targetLoc: PaneLocation,
     name: string, merging: boolean, many: boolean,
   ): Promise<void> {
-    const { source, target, options } = this.request;
-    if (this.sameWorld && sameLocation(sourceLoc, targetLoc)
-      && this.key(targetLoc, source.describe(sourceLoc, entry).name) === this.key(targetLoc, name)) {
+    const { source, target, options: defaults, binaryExtensions } = this.request;
+    const item = source.describe(sourceLoc, entry);
+    if (this.sameWorld && (source.sameFile
+      ? await source.sameFile(entry, targetLoc, name)
+      : sameLocation(sourceLoc, targetLoc) && this.key(targetLoc, item.name) === this.key(targetLoc, name))) {
       // Not a question of overwriting: the source is read while the target is
       // written, and here they are the same file.
       this.leaveOut(entry.dto.name, 'it would be copied onto itself.');
       return;
     }
-    if (source.describe(sourceLoc, entry).offline) {
+    if (item.offline) {
       // One recall per file of a folder full of them is not something to
       // start on the way past; the user can ask for the ones they want.
       this.leaveOut(entry.dto.name, 'it is migrated — recall it first: Enter on it offers to.');
@@ -132,6 +137,8 @@ class Planner {
     }
     if (!this.claim(entry, targetLoc, name)) return;
 
+    // A rename must not switch conversion halfway through the pipe.
+    const options = { ...defaults, mode: resolveMode(defaults, item.name, binaryExtensions) };
     // A file that will be made rather than written over may need a shape:
     // knowing that takes knowing whether it is there, even when overwriting.
     const shaping = Boolean(target.newFile && source.measure) && options.mode !== 'binary';
@@ -261,9 +268,8 @@ class Planner {
  * anything still in it — a file skipped at a conflict, left out, or whose
  * transfer failed — stays where it was, and so does everything around it.
  *
- * Looked at again rather than worked out from the transfers: what is in the
- * folder now is what a delete would take with it, and a delete of a folder is
- * recursive in every world. Returns a line for each folder kept with
+ * The listing explains what was left behind. Only a non-recursive removal
+ * can enforce emptiness at deletion time. Returns a line for each folder kept with
  * something in it, not for the ones around it that are kept only because they
  * hold a kept folder.
  */
@@ -287,7 +293,12 @@ export async function removeMovedFolders(
         }
         continue;
       }
-      await source.remove(folder.parentLoc, [folder.entry]);
+      if (!source.removeEmptyFolder) {
+        kept.push(folder.inside);
+        problems.push(`${name}: kept because the host cannot guarantee it is still empty at deletion time.`);
+        continue;
+      }
+      await source.removeEmptyFolder(folder.parentLoc, folder.entry);
     } catch (err) {
       kept.push(folder.inside);
       problems.push(`${name}: kept, as it could not be deleted: ${describeError(err).message}`);

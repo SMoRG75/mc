@@ -660,7 +660,7 @@ export class MqConnection {
 
   /** One message, whole, found by its MsgId and CorrelId — browsed, so it stays on the queue. */
   async read(
-    queue: string, msgId: Buffer, correlId: Buffer, expected: number, signal: AbortSignal,
+    queue: string, msgId: Buffer, correlId: Buffer, expected: number, signal: AbortSignal, requireUnique = false,
   ): Promise<{ md: MessageDescriptor; body: Buffer }> {
     const { mq } = this;
     const { MQC } = mq;
@@ -684,6 +684,21 @@ export class MqConnection {
           continue;
         }
         if (rc !== 0) throw Object.assign(new Error(`MQGET ${rc}`), { mqrc: rc, verb: 'GET' });
+        if (requireUnique) {
+          // A second match may have been beyond the pane's page limit.
+          const next = new mq.MQMD();
+          next.MsgId = msgId;
+          next.CorrelId = correlId;
+          const check = new mq.MQGMO();
+          check.Options = MQC.MQGMO_BROWSE_NEXT | MQC.MQGMO_NO_WAIT | MQC.MQGMO_ACCEPT_TRUNCATED_MSG
+            | MQC.MQGMO_FAIL_IF_QUIESCING;
+          check.MatchOptions = MQC.MQMO_MATCH_MSG_ID | MQC.MQMO_MATCH_CORREL_ID;
+          const result = getSync(mq, handle, next, check, Buffer.alloc(1));
+          if (result.rc === 0 || result.rc === 2079) {
+            throw new UserFacingError('Another message has the same MsgId and CorrelId, so nothing was saved.');
+          }
+          if (result.rc !== 2033) throw Object.assign(new Error(`MQGET ${result.rc}`), { mqrc: result.rc, verb: 'GET' });
+        }
         return { md: descriptor(md), body: Buffer.from(buffer.subarray(0, length)) };
       }
     } finally {

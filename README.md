@@ -414,11 +414,13 @@ special case, just `source.readTo()` streaming into `target.writeFrom()`.
   would be copied onto or into itself.
 - **A move is a copy that tidies up after itself.** F6 takes the same dialog
   and the same walk as F5, and deletes each file once it has landed. The
-  folders it walked are deleted last, once every transfer has run, and only
-  if they are empty by then: a file skipped at a conflict, left out or failed
-  keeps its folder, and the folders around it, where they were. Job output is
+  local and USS directories it walked are removed last, with a non-recursive
+  delete that fails if a file has arrived in the meantime. F6 leaves the
+  source PDS in place after moving its members because the host cannot
+  condition deletion on the library still being empty. Job output is
   not moved — JES deletes whole jobs, never a spool file — so F5 it and F8 the
-  job. Shift+F6 renames in place, as in Total Commander.
+  job. Shift+F6 offers the full local filename, including its extension,
+  and asks before replacing an existing file.
 - **RSE API fits under the providers, not beside them.** The providers call
   z/OS through `ZosApi` in `zowe/zosApi.ts`: the calls of the z/OSMF SDKs,
   in the SDKs' own shape, down to z/OSMF's field names. For a `zosmf` profile
@@ -527,9 +529,9 @@ special case, just `source.readTo()` streaming into `target.writeFrom()`.
 - **`longLines: 'abort'` by default.** A 132-character line going into FB 80 is
   the classic way to ruin an upload. The user has to choose wrap or truncate
   deliberately.
-- **`auto` only guesses binary on known extensions.** Treating an unknown file as
-  text is recoverable; treating it as binary silently ruins the EBCDIC
-  conversion.
+- **`auto` uses the source extension.** F5 and F6 choose the transfer mode
+  once per file, before applying a new name. Renaming a ZIP file to a name
+  without an extension keeps the transfer binary.
 - **The Zowe SDKs are bundled; the credential manager is not.** Left in
   `node_modules`, the SDKs drag in some 5,000 files. Imperative's dynamic
   `require()` calls — command handlers, plugins, custom credential managers —

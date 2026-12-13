@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import type { PaneLocation, TransferOptions } from '../shared/protocol';
-import type { ProviderRegistry } from './provider';
+import { findEntry, type ProviderRegistry } from './provider';
 import { describeError, UserFacingError } from './errors';
 import { log } from './log';
 import { ebcdicToText } from './ebcdic';
@@ -110,8 +110,7 @@ export class EditorBridge implements vscode.FileSystemProvider {
     const provider = this.providers.get(target.location.kind);
     const options = this.transferDefaults();
     try {
-      const listing = await provider.list(target.location, new AbortController().signal);
-      const entry = listing.entries.find((e) => e.dto.id === target.entryId);
+      const entry = await findEntry(provider, target.location, target.entryId, new AbortController().signal);
       if (!entry) throw vscode.FileSystemError.FileNotFound(uri);
 
       if (uri.scheme === SCHEME_EDIT && provider.editForm) {
@@ -153,8 +152,7 @@ export class EditorBridge implements vscode.FileSystemProvider {
         // Found again by its id in a listing made now, not the one F4 opened
         // from: what Ctrl+S acts on has to be what is there at this moment.
         const signal = new AbortController().signal;
-        const listing = await provider.list(target.location, signal);
-        const entry = listing.entries.find((e) => e.dto.id === target.entryId);
+        const entry = await findEntry(provider, target.location, target.entryId, signal);
         if (!entry) {
           throw new UserFacingError(
             `${target.name} is no longer there, so nothing was saved.`,

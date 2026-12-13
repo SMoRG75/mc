@@ -4,6 +4,8 @@ import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Session } from '@zowe/imperative';
 import { UserFacingError } from '../src/core/errors';
+import { findEntry } from '../src/core/provider';
+import { planCopy, type CopyRequest } from '../src/core/treeCopy';
 import { collate, DsProvider } from '../src/providers/dsProvider';
 import type { SessionManager } from '../src/zowe/sessions';
 import { zosmfHost } from '../src/zowe/zosApi';
@@ -136,4 +138,40 @@ test('in a list of data sets, l takes the qualifiers the filter fixes', async ()
 test('names are compared in the order z/OS keeps them, digits after letters', () => {
   const sorted = ['9A', 'B', '$X', 'A.B', 'AB', 'A', '#1', 'A1', 'AZ'].sort(collate);
   assert.deepEqual(sorted, ['$X', '#1', 'A', 'A.B', 'AB', 'AZ', 'A1', 'B', '9A']);
+});
+
+test('F5/F6 cannot overwrite a sequential data set through a different filter on the same profile', async () => {
+  const host = await zosmf();
+  try {
+    const entry = (await host.ds.list(level, signal)).entries.find((e) => e.dto.id === 'IBMUSER.PAY.DATA')!;
+    const targetLoc = { ...level, path: 'IBMUSER.PAY.*' };
+    const request: CopyRequest = {
+      source: host.ds, sourceLoc: level, target: host.ds, targetLoc, entries: [entry],
+      options: { mode: 'binary', onConflict: 'overwrite', destination: '*', codepage: 'IBM-037', longLines: 'abort' },
+      ask: async () => undefined, signal, move: true, binaryExtensions: [],
+    };
+    const plan = await planCopy(request);
+    assert.equal(plan.requests.length, 0);
+    assert.match(plan.problems.join(), /onto itself/);
+    const other = await planCopy({ ...request, targetLoc: { ...targetLoc, profile: 'LPAR2' } });
+    assert.equal(other.requests.length, 1);
+  } finally {
+    host.close();
+  }
+});
+
+test('an editor can reopen a located member beyond the first page by its exact id', async () => {
+  const host = await zosmf();
+  try {
+    const locate = await host.ds.locate(library, 'CPY2500');
+    const entry = (await host.ds.list(library, signal, { locate })).entries[0]!;
+    const found = await findEntry(host.ds, library, entry.dto.id, signal);
+    assert.equal(found?.dto.id, 'IBMUSER.COPYLIB(CPY2500)');
+    assert.equal(host.asked[1]!.get('start'), 'CPY2500');
+    assert.equal(await findEntry(host.ds, level, 'IBMUSER.PAY', signal), undefined, 'never open the next match');
+    assert.equal((await findEntry(host.ds, level, 'IBMUSER.Z', signal))?.dto.id, 'IBMUSER.Z');
+    assert.equal(await findEntry(host.ds, library, 'IBMUSER.COPYLIB(CPY9999)', signal), undefined);
+  } finally {
+    host.close();
+  }
 });

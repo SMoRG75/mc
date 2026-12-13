@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- F5 and F6 detect a transfer onto the same file through a different path
+  or data set filter. Auto mode follows the original filename throughout.
+- F6 removes local and USS directories only when empty. Source libraries
+  stay in place after their members move.
+- Shift+F6 includes the local file extension and asks before overwriting.
+- F4 tracks MQ messages by both MsgId and CorrelId when the queue changes.
+- F3 and F4 can open members and data sets located past the first page.
+
 ## 1.5.0 — 2026-12-11
 
 A fifth world: IBM MQ. `Alt+5` puts a pane on a queue manager, with its

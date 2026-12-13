@@ -332,7 +332,7 @@ export function transferDialog(
         <div class="row"><span>On conflict</span>${radios('onConflict', [
           ['ask', 'Ask'], ['overwrite', 'Overwrite'], ['skip', 'Skip'],
         ], defaults.onConflict)}</div>
-        ${move ? '<p class="hint">Each file is deleted once it has landed, and each folder once it is empty. Whatever is skipped or fails stays where it was.</p>' : ''}
+        ${move ? '<p class="hint">Each file is deleted once it has landed. Empty local and USS directories are removed. PDS libraries and any skipped or failed files stay in place.</p>' : ''}
       </div>
       <div class="mf">
         <button type="button" class="btn" data-cancel>Cancel</button>
