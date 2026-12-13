@@ -181,7 +181,9 @@ test('F3 shows text as text, EBCDIC decoded and binary in hex; the bytes come ba
   const sink = collector();
   await mq.readTo(at, binary, options(), sink, signal());
   assert.deepEqual(sink.bytes(), BINARY);
-  assert.match(mq.describe(at, binary).name, new RegExp(`^${QUEUE.replace(/\./g, '\\.')}\\.\\d{6}\\.bin$`));
+  const filename = mq.describe(at, binary).name;
+  assert.equal(filename.slice(0, QUEUE.length), QUEUE);
+  assert.match(filename.slice(QUEUE.length), /^\.\d{6}\.bin$/);
 });
 
 /** A message the test finds by its body, since a file put through F5 has no CorrelId of the test's. */
@@ -471,7 +473,7 @@ test('a message on a transmission queue shows where it is going, and comes off i
   assert.ok((sent.dto.cells.data ?? '').startsWith(`→ ${remote.remoteQueue} at ${remote.remoteQmgr}: on its way`));
   const page = String(await mq.read(atXmit, sent, options({ mode: 'auto' }), signal()));
   assert.match(page, /Transmission header \(MQXQH\)/);
-  assert.match(page, new RegExp(`^Going to\\s+${remote.remoteQueue.replace(/\./g, '\\.')} at ${remote.remoteQmgr}$`, 'm'));
+  assert.equal(/^Going to +(.+)$/m.exec(page)?.[1], `${remote.remoteQueue} at ${remote.remoteQmgr}`);
   assert.match(page, /^Reply to\s+MC\.HOST\.REPLY/m);
   assert.match(page, /^  usr\.Color  red$/m);
 
@@ -647,7 +649,7 @@ test('a command server\'s PCF replies show what they say: in the Data column, an
   assert.match(page, /Body, as PCF/);
   assert.match(page, /^Type +Response$/m);
   assert.match(page, /^Command +MQCMD_INQUIRE_Q \(13\)$/m);
-  assert.match(page, new RegExp(`^MQCA_Q_NAME +${QUEUE.replace(/\./g, '\\.')}$`, 'm'));
+  assert.equal(/^MQCA_Q_NAME +(.+)$/m.exec(page)?.[1], QUEUE);
   assert.match(page, /^MQIA_Q_TYPE +MQQT_LOCAL \(1\)$/m);
   assert.match(page, /^MQIA_CURRENT_Q_DEPTH +\d+$/m);
 

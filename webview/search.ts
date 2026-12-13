@@ -1,5 +1,5 @@
 import type { HostMessage, PaneId, SearchHitDto, SearchQuery } from '../src/shared/protocol';
-import { escapeHtml, modal } from './dialogs';
+import { modal } from './dialogs';
 import { send } from './vscode';
 
 type SearchUpdate = Extract<HostMessage, { type: 'search' }>;
@@ -33,7 +33,7 @@ export function searchDialog(
     const box = document.createElement('form');
     box.classList.add('search');
     box.innerHTML = `
-      <div class="mh">Find below ${escapeHtml(where)}<span>Alt+F7</span></div>
+      <div class="mh"><span>Alt+F7</span></div>
       <div class="mb">
         <label class="row"><span>Names</span>
           <input class="field" name="names" spellcheck="false" autocapitalize="off"
@@ -55,6 +55,7 @@ export function searchDialog(
         <button type="submit" class="btn pri" data-run>Search</button>
       </div>`;
 
+    box.querySelector('.mh')!.prepend(`Find below ${where}`);
     const field = (name: string) => box.querySelector(`[name="${name}"]`) as HTMLInputElement;
     const list = box.querySelector('.hits') as HTMLElement;
     const status = box.querySelector('.status') as HTMLElement;
@@ -128,10 +129,15 @@ export function searchDialog(
       const element = document.createElement('div');
       element.className = 'hit';
       element.setAttribute('role', 'option');
-      element.innerHTML = `
-        <span class="hn">${escapeHtml(hit.name)}${hit.kind === 'dir' ? '/' : ''}</span>
-        <span class="hw">${escapeHtml(hit.where)}</span>
-        ${hit.line !== undefined ? `<span class="hl">${hit.line}: ${escapeHtml(hit.text ?? '')}</span>` : ''}`;
+      const add = (className: string, text: string) => {
+        const span = document.createElement('span');
+        span.className = className;
+        span.textContent = text;
+        element.append(span);
+      };
+      add('hn', hit.kind === 'dir' ? `${hit.name}/` : hit.name);
+      add('hw', hit.where);
+      if (hit.line !== undefined) add('hl', `${hit.line}: ${hit.text ?? ''}`);
       element.addEventListener('mousedown', () => select(index));
       element.addEventListener('dblclick', choose);
       return element;

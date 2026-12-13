@@ -14,6 +14,23 @@ const LIBRARY = 'IBMUSER.COPYLIB';
 const MEMBERS = Array.from({ length: 3000 }, (_, i) => `CPY${String(i).padStart(4, '0')}`);
 const DATA_SETS = ['IBMUSER.A', 'IBMUSER.COPYLIB', 'IBMUSER.PAY.DATA', 'IBMUSER.PAYROLL', 'IBMUSER.Z'];
 
+/** Only * and % are special in a member pattern. Track which name prefixes match so far. */
+function matchesMember(name: string, pattern: string): boolean {
+  const matched = Array<boolean>(name.length + 1).fill(false);
+  matched[0] = true;
+  for (const token of pattern) {
+    if (token === '*') {
+      for (let i = 1; i <= name.length; i++) matched[i] ||= matched[i - 1]!;
+    } else {
+      for (let i = name.length; i > 0; i--) {
+        matched[i] = matched[i - 1]! && (token === '%' || token === name[i - 1]);
+      }
+      matched[0] = false;
+    }
+  }
+  return matched[name.length]!;
+}
+
 /**
  * A z/OSMF with one library of 3000 members and a few data sets. It pages
  * with X-IBM-Max-Items and, unless `ignoreStart`, begins at `start` — which
@@ -33,8 +50,8 @@ async function zosmf(ignoreStart = false) {
     if (url.pathname.endsWith('/member')) {
       asked.push(url.searchParams);
       const pattern = url.searchParams.get('pattern');
-      const match = pattern ? new RegExp(`^${pattern.replace(/\*/g, '.*').replace(/%/g, '.')}$`) : /./;
-      items = page(MEMBERS.filter((m) => match.test(m))).map((member) => ({ member }));
+      const members = pattern ? MEMBERS.filter((m) => matchesMember(m, pattern)) : MEMBERS;
+      items = page(members).map((member) => ({ member }));
     } else {
       const level = url.searchParams.get('dslevel') ?? '';
       if (level === LIBRARY) {
@@ -91,6 +108,15 @@ test('a host that sends the whole list is cut at the member all the same, as ove
   } finally {
     host.close();
   }
+});
+
+test('member patterns match the whole name and treat regex characters literally', () => {
+  assert.ok(matchesMember('PAY$01', 'PAY$%%'));
+  assert.ok(matchesMember('PAY$01', 'P*%1'));
+  assert.ok(matchesMember('PAY$01', 'PAY*$01'));
+  assert.ok(!matchesMember('PAY$01', 'PAY$%'));
+  assert.ok(!matchesMember('PAY$01', 'PAY.01'));
+  assert.ok(!matchesMember('PAY$01', 'PAY[01'));
 });
 
 test('l with a wildcard lists only the members matching it', async () => {

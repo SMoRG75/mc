@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { randomBytes, scrypt } from 'node:crypto';
 import { ProfileInfo, type AbstractSession, type IProfArgAttrs, type IProfAttrs } from '@zowe/imperative';
 import { PROFILE_TYPES, type PaneKind, type ProfileDto } from '../shared/protocol';
 import { CredentialsRefused, describeError, isAuthFailure, UserFacingError } from '../core/errors';
@@ -39,6 +39,8 @@ export class SessionManager {
    * new fingerprint, and go through as soon as they are there.
    */
   private readonly refused = new Set<string>();
+  // Keep the salt for as long as the refusal list, including across profile reloads.
+  private readonly fingerprintSalt = randomBytes(16);
 
   /**
    * Runs `call` — one z/OSMF file-service request that is not a transfer:
@@ -177,12 +179,13 @@ export class SessionManager {
 
   private async createHost(kind: PaneKind, profileName: string): Promise<ZosHost> {
     const { host, profile } = await this.connect(kind, profileName);
-    if (this.refused.has(fingerprint(host.session))) {
+    const print = await fingerprint(host.session, this.fingerprintSalt);
+    if (this.refused.has(print)) {
       // Read again next time: the profile may have new ones by then.
       this.forget();
       throw refusal(host, profile);
     }
-    return this.guarded(host, profile);
+    return this.guarded(host, profile, print);
   }
 
   /**
@@ -190,8 +193,7 @@ export class SessionManager {
    * its credentials as refused; after that, this host — which panes and
    * transfers may still hold — fails at once without asking the host again.
    */
-  private guarded(host: ZosHost, profile: string): ZosHost {
-    const print = fingerprint(host.session);
+  private guarded(host: ZosHost, profile: string, print: string): ZosHost {
     const run = async <T>(call: () => Promise<T>): Promise<T> => {
       if (this.refused.has(print)) throw refusal(host, profile);
       try {
@@ -347,10 +349,15 @@ function memo<T>(cache: Map<string, Promise<T>>, key: string, create: () => Prom
  * credentials from the ones the user puts in the profile afterwards, without
  * keeping a password anywhere it was not already.
  */
-function fingerprint(session: AbstractSession): string {
+function fingerprint(session: AbstractSession, salt: Buffer): Promise<string> {
   const s = session.ISession;
   const parts = [s.hostname, s.port, s.basePath, s.user, s.password, s.base64EncodedAuth, s.tokenValue, s.cert];
-  return createHash('sha256').update(JSON.stringify(parts.map((part) => part ?? null))).digest('hex');
+  return new Promise((resolve, reject) => {
+    scrypt(JSON.stringify(parts), salt, 32, (err, key) => {
+      if (err) reject(err);
+      else resolve(key.toString('hex'));
+    });
+  });
 }
 
 function through(host: ZosHost): string {

@@ -79,6 +79,12 @@ test('a new password in the profile goes through on the next try, without a relo
     const listing = await host.ds.list(at('USER.*'), signal);
     assert.deepEqual(listing.entries.map((e) => e.dto.name), ['USER.PDS']);
     assert.equal(host.requests.length, 2);
+
+    // Restoring an old profile must not send a previously refused password again.
+    host.profile.password = 'old';
+    host.sessions.invalidate();
+    await assert.rejects(host.ds.list(at('USER.*'), signal), CredentialsRefused);
+    assert.equal(host.requests.length, 2);
   } finally {
     host.close();
   }
