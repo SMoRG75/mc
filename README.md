@@ -1,13 +1,31 @@
 # Mainframe Commander
 
-Total Commander-style dual-pane file management for z/OS, as a VS Code extension.
-The connection goes through [Zowe](https://www.zowe.org/), so the user's existing
-`zowe.config.json` — certificates, MFA and credential manager included — is the
-only setup required.
+Mainframe Commander brings Total Commander-style file management to VS Code.
+Use two panes to work with local files, MVS data sets, USS directories, JES
+job output and IBM MQ messages. For z/OS, mc uses your existing
+[Zowe](https://www.zowe.org/) profiles, certificates and credentials.
 
-New to it? The [user's guide](https://smorg75.github.io/mc/user-guide.html)
-covers what you need, how to start, the keys you'll use most and useful
-settings.
+**[Version 1.5.1](https://github.com/SMoRG75/mc/releases/tag/v1.5.1)** fixes
+six issues with transfers, renames and editing. If you move a PDS with
+`F6`, mc now leaves the source library in place after moving its members.
+See the [changelog](CHANGELOG.md) for all six fixes.
+
+## Getting started
+
+1. In VS Code, install [Mainframe Commander](https://marketplace.visualstudio.com/items?itemName=ubidk.mainframe-commander)
+   from the Extensions view. If you have a `.vsix` file, run
+   **Extensions: Install from VSIX…** in the Command Palette and select it.
+2. Run **Mainframe Commander: Open** or press `Ctrl+Shift+Alt+M`
+   (`Cmd+Shift+Alt+M` on macOS).
+3. Press `F1` in the panel for shortcuts. The
+   [user's guide](https://smorg75.github.io/mc/user-guide.html) covers
+   connections, navigation and settings.
+
+To install a specific GitHub release, [build its VSIX from source](#building-from-source).
+For IBM MQ, run **Mainframe Commander: Install MQ Support** once and
+configure an `mqi` profile. See [MQ](#mq) for details.
+
+### z/OS connections
 
 A pane can be on a `zosmf` profile or an `rse` one. An `rse` profile goes
 through IBM's RSE API instead of z/OSMF, and needs IBM's RSE API plug-in for
@@ -25,22 +43,29 @@ The design sketch it started from is in
 [`docs/mainframe-commander-mockup.html`](docs/mainframe-commander-mockup.html) — kept as it
 was drawn, so it differs from what was built in places.
 
-## Getting started
+## Building from source
+
+To build [v1.5.1](https://github.com/SMoRG75/mc/releases/tag/v1.5.1), extract
+the source archive and open its root directory. Use Node.js 22, as CI does.
+Set `MQIJS_NOREDIST=true` before installing dependencies to skip the IBM MQ
+client download. In PowerShell, use `$env:MQIJS_NOREDIST = 'true'`.
 
 ```bash
-npm install
-npm run build          # or: npm run watch
+export MQIJS_NOREDIST=true
+npm ci
+npm run vsix
+code --install-extension mainframe-commander-1.5.1.vsix
 ```
 
-`ibmmq` downloads IBM's MQ client into `node_modules` when it installs, which
-mc never uses — the MQ pane loads the one the user installed. Setting
-`MQIJS_NOREDIST=true` first skips the download. CI sets it: on GitHub's
-Windows runner the unpacking fails under PowerShell 7, and with it `npm ci`.
+The maintainer publishes the VSIX manually to the Visual Studio Marketplace.
+The Marketplace version may therefore lag behind the GitHub release.
 
-Press `F5` in VS Code to start an Extension Development Host, and run the
-command **Mainframe Commander: Open** (`Ctrl+Shift+Alt+M`). `F1` in the panel lists
-every shortcut; the list itself is `SHORTCUTS` in
-[`webview/keymap.ts`](webview/keymap.ts), next to the bindings it describes.
+### Development and testing
+
+Run `npm run build` for a development build or `npm run watch` to rebuild
+on changes. Press `F5` in VS Code to start an Extension Development Host,
+then run **Mainframe Commander: Open**. The shortcut list is `SHORTCUTS`
+in [`webview/keymap.ts`](webview/keymap.ts), next to the bindings it describes.
 
 `npm run typecheck` runs TypeScript over both the extension and the webview
 half, and `npm test` runs the unit tests. Both run in CI on Linux and
@@ -80,9 +105,7 @@ the `vscode` module the moment it is required; give it a stand-in, a
 `node_modules/vscode/index.js` anywhere that exports a do-nothing `Proxy`, and
 point `NODE_PATH` at that `node_modules`.
 
-```bash
-npm run vsix           # -> mainframe-commander-<version>.vsix
-```
+### Packaging
 
 One package covers every platform: the only native code is the Zowe credential
 manager, and it ships a prebuilt binary for each of the eleven targets in the
@@ -92,7 +115,7 @@ handing over to `vsce`, because the credential manager is the one package that
 cannot be bundled: a package built without it in `node_modules` installs
 perfectly and then reads every secure value in `zowe.config.json` as empty.
 
-### MQ
+## MQ
 
 The MQ world, new in 1.5.0: `Alt+5`, or the MQ tab in a pane. A pane is on
 one queue manager and lists its queues — local, alias, remote, model, with
@@ -182,10 +205,14 @@ queue list goes into the queue of the same name there, which has to exist: mc
 defines, deletes and empties no queues itself.
 
 `F4` on a message edits its properties, one to a line as name, type and value
-(`usr.Color  string  red`, `usr.Count  i4  3`, `usr.Gone  null`). MQ has no way
-to change a message where it is, so `Ctrl+S` gets it off the queue and puts it
-back with the properties saved, in one unit of work: if the put fails, the
-message stays where it was. It keeps its MsgId, CorrelId, body, priority,
+(`usr.Color  string  red`, `usr.Count  i4  3`, `usr.Gone  null`). On save, mc
+looks for the original `MsgId` and `CorrelId` together. If the message has
+gone or another message has the same pair, mc refuses the save. Press
+`F2` to refresh the queue before choosing a message again.
+
+To save the properties, `Ctrl+S` takes the message off the queue and puts it
+back in one unit of work. If the put fails, the message stays where it was.
+It keeps its MsgId, CorrelId, body, priority,
 persistence, remaining expiry and report options, and goes to the back of the
 queue among messages of its priority; who put it and when become you and now.
 Only the folders whose properties changed are written anew, every property
@@ -542,7 +569,11 @@ special case, just `source.readTo()` streaming into `target.writeFrom()`.
 
 ## Status
 
-1.5. Local disk, MVS, USS and JES are written against the Zowe v8 API and
+For 1.5.1, all 297 unit tests passed on both Linux and Windows in
+[GitHub Actions](https://github.com/SMoRG75/mc/actions/runs/49151139546).
+The ten new regression tests use local files and simulated services.
+
+Local disk, MVS, USS and JES are written against the Zowe v8 API and
 tested against a real z/OSMF (IBM Z Xplore) with
 `npm run test:host`, alongside the unit tests for the parts that can lose data
 quietly: the EBCDIC tables, LRECL fitting, transfer-mode choice and error
@@ -564,6 +595,8 @@ Known limitations:
   and gives up after 30 seconds. A pane asks only for `mc.list.pageSize`
   entries; lower it, `cd` straight to where you are going, or in a library
   `l` to the member — `l PAYCPY` lists from it on, `l PAY*` only those.
+  Use `F3` to view or `F4` to edit the selected member even when it falls
+  beyond the first page of the original listing.
 - Transfers run in parallel. Concurrent listings were shown to collide over
   the user's ISPF profile and are sent one at a time; concurrent reads were
   measured not to, concurrent writes have not been measured.
