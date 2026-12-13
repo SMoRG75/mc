@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.1 — 2026-12-13
 
 - F5 and F6 detect a transfer onto the same file through a different path
   or data set filter. Auto mode follows the original filename throughout.
