@@ -1,0 +1,30 @@
+version = 1
+name = "mc"
+
+[setup]
+script = "node .codex/setup.mjs"
+
+[[actions]]
+name = "Test"
+icon = "test"
+command = "npm test"
+
+[[actions]]
+name = "Typecheck"
+icon = "test"
+command = "npm run typecheck"
+
+[[actions]]
+name = "Build"
+icon = "build"
+command = "npm run build"
+
+[[actions]]
+name = "Build VSIX"
+icon = "build"
+command = "npm run vsix"
+
+[[actions]]
+name = "Watch"
+icon = "run"
+command = "npm run watch"
