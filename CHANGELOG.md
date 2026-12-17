@@ -1,16 +1,27 @@
 # Changelog
 
-## Unreleased
+## 1.5.2 — 2026-12-17
+
+[Release notes](https://github.com/SMoRG75/mc/releases/tag/v1.5.2) ·
+[Changes since 1.5.1](https://github.com/SMoRG75/mc/compare/v1.5.1...v1.5.2)
 
 - **F5 and F6.** Choose *New data sets → Custom (sequential)* to set
   allocation attributes or use a sequential LIKE model when copying or
   moving files to MVS. Automatic allocation remains the default. Wrap,
   Truncate and Abort use the space available for text in each record.
+  For example, VB with LRECL 1028 holds 1024 data bytes per record.
+  Existing data sets and library members keep their record format.
 - **MVS name conflicts.** A longer catalog entry such as `USER.OUT.OLD`
   no longer makes F5 or F6 treat `USER.OUT` as an existing data set and
   skip automatic allocation.
 - **Transfer destination.** The dialog identifies the destination even
-  when a remote pane uses the default profile.
+  when a remote pane uses the default profile. The debug log distinguishes
+  an existing data set's record length from the 80-character fallback.
+
+Compared with the v1.5.1 Git tag, this release also includes the changes
+to search result rendering and credential fingerprints already in the
+1.5.1 Marketplace package. The build now cleans production output before
+packaging, and the CI workflow uses read-only repository permissions.
 
 ## 1.5.1 — 2026-12-13
 

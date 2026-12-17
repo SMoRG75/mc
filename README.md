@@ -5,10 +5,10 @@ Use two panes to work with local files, MVS data sets, USS directories, JES
 job output and IBM MQ messages. For z/OS, mc uses your existing
 [Zowe](https://www.zowe.org/) profiles, certificates and credentials.
 
-**[Version 1.5.1](https://github.com/SMoRG75/mc/releases/tag/v1.5.1)** fixes
-six issues with transfers, renames and editing. If you move a PDS with
-`F6`, mc now leaves the source library in place after moving its members.
-See the [changelog](CHANGELOG.md) for all six fixes.
+**[Version 1.5.2](https://github.com/SMoRG75/mc/releases/tag/v1.5.2)** lets you
+choose the record format, length and space for a new sequential MVS data set
+directly in the F5 and F6 dialogs. Select **New data sets → Custom (sequential)**
+or leave **Automatic** selected. See the [changelog](CHANGELOG.md) for fixes.
 
 ## Getting started
 
@@ -45,7 +45,7 @@ was drawn, so it differs from what was built in places.
 
 ## Building from source
 
-To build [v1.5.1](https://github.com/SMoRG75/mc/releases/tag/v1.5.1), extract
+To build [v1.5.2](https://github.com/SMoRG75/mc/releases/tag/v1.5.2), extract
 the source archive and open its root directory. Use Node.js 22, as CI does.
 Set `MQIJS_NOREDIST=true` before installing dependencies to skip the IBM MQ
 client download. In PowerShell, use `$env:MQIJS_NOREDIST = 'true'`.
@@ -54,7 +54,7 @@ client download. In PowerShell, use `$env:MQIJS_NOREDIST = 'true'`.
 export MQIJS_NOREDIST=true
 npm ci
 npm run vsix
-code --install-extension mainframe-commander-1.5.1.vsix
+code --install-extension mainframe-commander-1.5.2.vsix
 ```
 
 The maintainer publishes the VSIX manually to the Visual Studio Marketplace.
@@ -576,9 +576,10 @@ special case, just `source.readTo()` streaming into `target.writeFrom()`.
 
 ## Status
 
-For 1.5.1, all 297 unit tests passed on both Linux and Windows in
-[GitHub Actions](https://github.com/SMoRG75/mc/actions/runs/49151139546).
-The ten new regression tests use local files and simulated services.
+[GitHub Actions](https://github.com/SMoRG75/mc/actions/workflows/ci.yml)
+runs the test suite on Linux and Windows. The 1.5.2 transfer regression tests
+use local files and a simulated z/OSMF service to check record lengths,
+catalog name matches and what happens to the source file after a move.
 
 Local disk, MVS, USS and JES are written against the Zowe v8 API and
 tested against a real z/OSMF (IBM Z Xplore) with
