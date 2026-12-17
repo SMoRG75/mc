@@ -1,8 +1,8 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { Session } from '@zowe/imperative';
+import { Logger, RestClientError, Session } from '@zowe/imperative';
 import { CredentialsRefused } from '../src/core/errors';
 import { DsProvider } from '../src/providers/dsProvider';
 import { SessionManager } from '../src/zowe/sessions';
@@ -13,7 +13,7 @@ import { zosmfHost } from '../src/zowe/zosApi';
  * profile has whatever `profile.password` says at the moment — the way the
  * user's would after `zowe config secure`.
  */
-async function zosmf() {
+async function zosmf(t: TestContext) {
   const requests: string[] = [];
   const server = http.createServer((req, res) => {
     requests.push(req.url ?? '');
@@ -29,6 +29,21 @@ async function zosmf() {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as AddressInfo).port;
   const profile = { password: 'old' };
+
+  // Zowe logs the error before rethrowing it. Only the first request to this
+  // server should be refused. Keep retries and all other failures visible.
+  const logger = Logger.getAppLogger();
+  const logError = logger.error.bind(logger);
+  logger.error = (message, ...args) => {
+    const error: unknown = message;
+    if (error instanceof RestClientError && error.details.httpStatus === 401
+      && error.details.host === '127.0.0.1' && error.details.port === port
+      && requests.length === 1 && error.details.resource === requests[0]) {
+      return '';
+    }
+    return logError(message, ...args);
+  };
+  t.mock.method(Logger, 'getAppLogger', () => logger);
 
   const sessions = new SessionManager();
   // The profile as Zowe would read it, read afresh whenever the manager asks.
@@ -46,8 +61,8 @@ async function zosmf() {
 const at = (path: string) => ({ kind: 'ds' as const, profile: 'zosmf', path });
 const signal = new AbortController().signal;
 
-test('a refused password is sent once, not again by a fallback or the next listing', async () => {
-  const host = await zosmf();
+test('a refused password is sent once, not again by a fallback or the next listing', async (t) => {
+  const host = await zosmf(t);
   try {
     await assert.rejects(host.ds.list(at('USER.*'), signal), CredentialsRefused);
     assert.equal(host.requests.length, 1, 'no second try without attributes');
@@ -61,8 +76,8 @@ test('a refused password is sent once, not again by a fallback or the next listi
   }
 });
 
-test('the first request on a PDS is the only one that goes out with a bad password', async () => {
-  const host = await zosmf();
+test('the first request on a PDS is the only one that goes out with a bad password', async (t) => {
+  const host = await zosmf(t);
   try {
     await assert.rejects(host.ds.list(at('USER.PDS'), signal), CredentialsRefused);
     assert.equal(host.requests.length, 1, 'the attribute lookup beside it was held back');
@@ -71,8 +86,8 @@ test('the first request on a PDS is the only one that goes out with a bad passwo
   }
 });
 
-test('a new password in the profile goes through on the next try, without a reload', async () => {
-  const host = await zosmf();
+test('a new password in the profile goes through on the next try, without a reload', async (t) => {
+  const host = await zosmf(t);
   try {
     await assert.rejects(host.ds.list(at('USER.*'), signal), CredentialsRefused);
     host.profile.password = 'new';
@@ -90,8 +105,8 @@ test('a new password in the profile goes through on the next try, without a relo
   }
 });
 
-test('the message says what to do, and not the password', async () => {
-  const host = await zosmf();
+test('the message says what to do, and not the password', async (t) => {
+  const host = await zosmf(t);
   try {
     const err = await host.ds.list(at('USER.*'), signal).catch((e: unknown) => e) as CredentialsRefused;
     assert.match(err.message, /z\/OSMF refused the password of USER \(profile 'zosmf'\)/);
