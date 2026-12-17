@@ -428,6 +428,13 @@ special case, just `source.readTo()` streaming into `target.writeFrom()`.
   the fitted records are spooled to a temporary file and sent only once all of
   them fit. A local target is written beside the real name and renamed at the
   end, so a failed copy never leaves half a file behind.
+- **F5 and F6 can allocate a new sequential data set.** With the other pane
+  on an MVS data set list, choose *New data sets → Custom (sequential)* to
+  set RECFM, LRECL, BLKSIZE, space and SMS attributes or use a sequential
+  *Like existing* model. For example, VB with LRECL 1028 holds 1024 data
+  bytes per record. *Long lines → Truncate* discards any excess text.
+  The choice applies to new files in this transfer only. Existing data sets
+  and PDS members keep their own record format. *Automatic* remains the default.
 - **A folder is whatever holds files.** F5 on a directory, a PDS or a job
   walks it and copies what is inside, so the same key copies a PDS to another
   LPAR, a job's spool to a folder on disk, or a folder of JCL into a new PDS.

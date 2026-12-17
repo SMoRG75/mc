@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { CreateDataSetTypeEnum } from '@zowe/zos-files-for-zowe-sdk';
 import type { ICreateDataSetOptions, IZosFilesResponse } from '@zowe/zos-files-for-zowe-sdk';
 import type { AbstractSession } from '@zowe/imperative';
+import { isDatasetFilter as isFilter, transferLengthError } from '../shared/protocol';
 import type {
   Capabilities, ColumnDef, DatasetSpec, PaneLocation, TransferOptions,
 } from '../shared/protocol';
@@ -548,8 +549,27 @@ export class DsProvider implements PaneProvider {
       );
     }
     if (!existing && options.allocate) {
-      await this.allocate(host, dsname, options.allocate);
-      return recordRoom(options.allocate.recfm, options.allocate.lrecl);
+      const spec = options.allocate;
+      if (spec.like) {
+        const model = datasetName(spec.like, userPrefix(host.session));
+        const attrs = await this.attributes(host, model);
+        if (!attrs?.dsorg?.startsWith('PS') || !attrs.recfm || transferLengthError(attrs.recfm, Number(attrs.lrecl))) {
+          throw new UserFacingError(`Choose a sequential LIKE data set with a known record length instead of ${model}.`);
+        }
+        await this.allocateLike(host, dsname, model, spec);
+        return recordRoom(attrs.recfm, Number(attrs.lrecl));
+      }
+      if (spec.type !== 'seq') throw new UserFacingError('A file needs a sequential data set.');
+      const error = transferLengthError(spec.recfm, spec.lrecl);
+      if (error) throw new UserFacingError(error);
+      await this.allocate(host, dsname, spec);
+      return recordRoom(spec.recfm.trim(), spec.lrecl);
+    }
+    if (!binary) {
+      const length = Number(existing?.lrecl) || 'unknown (using 80)';
+      log.debug(existing
+        ? `${dsname} exists: RECFM=${existing.recfm || 'unknown'}, LRECL=${length}.`
+        : `${dsname} does not exist and has no allocation attributes. Using 80 characters per record.`);
     }
     return recordRoom(existing?.recfm, Number(existing?.lrecl ?? 80) || 80);
   }
@@ -638,6 +658,11 @@ export class DsProvider implements PaneProvider {
     return { location, created: true };
   }
 
+  private async allocateLike({ session, api }: ZosHost, dsname: string, model: string, spec: DatasetSpec): Promise<void> {
+    await this.sessions.fileService(session, () =>
+      api.Create.dataSetLike(session, dsname, model, classesOf(spec)));
+  }
+
   /**
    * Allocates `dsname`, and turns SMS refusing it into something to act on:
    * its own message asks about storage classes, which nobody may have given.
@@ -672,11 +697,10 @@ export class DsProvider implements PaneProvider {
   }
 
   async exists(loc: PaneLocation, name: string): Promise<boolean> {
-    const { session, api } = await this.sessions.host(this.kind, loc.profile);
-    if (isFilter(loc.path)) {
-      const response = await this.sessions.fileService(session, () => api.List.dataSet(session, name, {}));
-      return ((response.apiResponse?.items ?? []) as ZosmfDataSet[]).length > 0;
-    }
+    const host = await this.sessions.host(this.kind, loc.profile);
+    // A level can match longer names. Use the same exact lookup as prepare().
+    if (isFilter(loc.path)) return !!(await this.attributes(host, name.trim().toUpperCase()));
+    const { session, api } = host;
     const response = await this.sessions.fileService(session, () =>
       api.List.allMembers(session, loc.path, { pattern: memberName(name) }));
     return ((response.apiResponse?.items ?? []) as ZosmfMember[]).length > 0;
@@ -722,8 +746,7 @@ export class DsProvider implements PaneProvider {
       // z/OSMF copies every attribute from the model, so sending our own on top
       // would only overwrite what the user asked to inherit.
       const model = datasetName(spec.like, prefix);
-      await this.sessions.fileService(session, () =>
-        api.Create.dataSetLike(session, dsname, model, classesOf(spec)));
+      await this.allocateLike(host, dsname, model, spec);
       return dsname;
     }
     await this.allocate(host, dsname, spec);
@@ -1000,11 +1023,6 @@ function inTracks(spec: DatasetSpec): DatasetSpec {
 /** What z/OSMF says about a data set DFSMShsm has moved off. */
 function isMigrated(item: ZosmfDataSet): boolean {
   return item.migr === 'YES' || item.vol === 'MIGRAT';
-}
-
-/** A path with a wildcard (or empty) is a filter; anything else names one dataset. */
-function isFilter(path: string): boolean {
-  return path === '' || path.includes('*') || path.includes('%');
 }
 
 function isPartitioned(dsorg: string | undefined): boolean {

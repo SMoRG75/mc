@@ -1,6 +1,7 @@
 import type {
-  DatasetSpec, FavouriteDto, FilterDto, PaneLocation, TransferOptions,
+  DatasetSpec, EntryDto, FavouriteDto, FilterDto, PaneLocation, TransferOptions,
 } from '../src/shared/protocol';
+import { isDatasetFilter, transferLengthError } from '../src/shared/protocol';
 import { SHORTCUTS } from './keymap';
 
 let openCount = 0;
@@ -297,21 +298,31 @@ function describeLocation(location: PaneLocation): string {
   return `${where} · ${world} · ${location.path || '(top)'}`;
 }
 
-/**
- * The F5 dialog. Every field is pre-filled from the target's own attributes, so
- * the common case is Enter — but the choices stay visible, because a wrong
- * transfer mode or a truncated line is not something the user finds out about
- * until much later.
- */
+/** `1 file`, `3 folders`, `2 folders and 5 files`. */
+function describeSelection(entries: EntryDto[]): string {
+  const folders = entries.filter((entry) => entry.kind === 'dir').length;
+  const files = entries.length - folders;
+  const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+  if (folders === 0) return count(files, 'file');
+  if (files === 0) return count(folders, 'folder');
+  return `${count(folders, 'folder')} and ${count(files, 'file')}`;
+}
+
 /**
  * F5 and F6: the same choices, since a move is a copy that deletes what it
  * copied once it has landed.
  */
 export function transferDialog(
-  defaults: TransferOptions, codepages: string[], what: string,
-  targetLabel: string, targetPath: string, move = false,
+  defaults: TransferOptions, codepages: string[], entries: EntryDto[],
+  target: PaneLocation | undefined, move = false,
 ): Promise<TransferOptions | undefined> {
   const verb = move ? 'Move' : 'Copy';
+  const what = describeSelection(entries);
+  const targetLabel = !target ? 'other pane' : target.kind === 'local' ? 'local disk'
+    : `${target.kind === 'ds' ? 'MVS' : target.kind.toUpperCase()} · ${target.profile || 'default profile'}`;
+  const targetPath = target?.kind === 'ds' ? target.path : '';
+  const canAllocate = target?.kind === 'ds' && isDatasetFilter(target.path)
+    && entries.some((entry) => entry.kind === 'file' || entry.kind === 'link');
   return modal<TransferOptions>((resolve) => {
     const box = document.createElement('form');
     box.innerHTML = `
@@ -332,6 +343,12 @@ export function transferDialog(
         <div class="row"><span>On conflict</span>${radios('onConflict', [
           ['ask', 'Ask'], ['overwrite', 'Overwrite'], ['skip', 'Skip'],
         ], defaults.onConflict)}</div>
+        ${canAllocate ? `
+          <div class="row"><span>New data sets</span>${radios('allocation', [
+            ['auto', 'Automatic'], ['custom', 'Custom (sequential)'],
+          ], 'auto')}</div>
+          <p class="hint">Only new sequential data sets use these settings.</p>
+          <fieldset class="allocation" hidden disabled>${allocationFields(true)}</fieldset>` : ''}
         ${move ? '<p class="hint">Each file is deleted once it has landed. Empty local and USS directories are removed. PDS libraries and any skipped or failed files stay in place.</p>' : ''}
       </div>
       <div class="mf">
@@ -340,6 +357,17 @@ export function transferDialog(
       </div>`;
 
     const form = box as HTMLFormElement;
+    if (canAllocate) {
+      form.classList.add('alloc');
+      const fields = form.querySelector('fieldset')!;
+      setupAllocation(form);
+      form.addEventListener('change', (event) => {
+        const input = event.target as HTMLInputElement;
+        if (input.name === 'allocation') {
+          fields.hidden = fields.disabled = input.value !== 'custom';
+        }
+      });
+    }
     (form.elements.namedItem('destination') as HTMLInputElement).value =
       targetPath ? `${targetPath}(*)` : defaults.destination;
 
@@ -355,6 +383,7 @@ export function transferDialog(
         codepage: String(data.get('codepage') ?? defaults.codepage),
         longLines: data.get('longLines') as TransferOptions['longLines'],
         onConflict: data.get('onConflict') as TransferOptions['onConflict'],
+        allocate: data.get('allocation') === 'custom' ? readAllocation(data) : undefined,
       });
     });
     return box;
@@ -376,151 +405,183 @@ export function datasetDialog(
    * For a copy that is about to allocate a data set for a file: the shape it
    * worked out, and why it is asking. The name is then the copy's, and fixed.
    */
-  forCopy?: { spec: DatasetSpec; note: string },
+  forCopy?: { spec: DatasetSpec; note: string; move: boolean },
 ): Promise<{ name: string; spec: DatasetSpec } | undefined> {
   return modal<{ name: string; spec: DatasetSpec }>((resolve) => {
     const box = document.createElement('form');
+    const verb = forCopy?.move ? 'move' : 'copy';
     box.className = 'alloc';
     box.innerHTML = `
-      <div class="mh">${forCopy ? 'Allocate for the copy' : 'Allocate dataset'}<span>${forCopy ? 'F5' : 'F7'}</span></div>
+      <div class="mh">${forCopy ? `Allocate for the ${verb}` : 'Allocate dataset'}<span>${forCopy ? (forCopy.move ? 'F6' : 'F5') : 'F7'}</span></div>
       <div class="mb">
         ${forCopy ? `<p class="hint">${escapeHtml(forCopy.note)}</p>` : ''}
         <label class="row"><span>Name</span>
           <input class="field" name="name" spellcheck="false" autocapitalize="off"${forCopy ? ' readonly' : ''}></label>
         ${forCopy
-          ? '<p class="hint">Cancel leaves this file out of the copy; the rest goes on.</p>'
+          ? '<p class="hint">Cancel skips this file and continues with the rest.</p>'
           : '<p class="hint">As in TSO: without a leading apostrophe your user id goes in front as the first qualifier.</p>'}
-        <label class="row"><span>Like existing</span>
-          <input class="field" name="like" spellcheck="false" placeholder="LIKE — empty: use the fields below"></label>
-        <div class="attrs">
-          <div class="row"><span>Type</span>${radios('type', [
-            ['pdse', 'Library (PDS/E)'], ['pds', 'PDS'], ['seq', 'Sequential'],
-          ], 'pdse')}</div>
-          <label class="row"><span>Template</span>
-            <select class="field" name="template">
-              <option value="fb80">JCL and source — FB 80</option>
-              <option value="fba133">Listing — FBA 133</option>
-              <option value="vb255">Variable text — VB 255</option>
-              <option value="load">Load module — U, PDS/E</option>
-              <option value="custom">Custom values</option>
-            </select></label>
-          <div class="row"><span>Format</span>
-            <input class="field num" name="recfm" spellcheck="false" title="RECFM">
-            <span class="unit">LRECL</span><input class="field num" name="lrecl" inputmode="numeric">
-            <span class="unit">BLKSIZE</span><input class="field num" name="blksize" inputmode="numeric" placeholder="auto">
-          </div>
-          <div class="row"><span>Space</span>
-            <input class="field num" name="primary" inputmode="numeric" title="Primary">
-            <span class="unit">+</span><input class="field num" name="secondary" inputmode="numeric" title="Secondary">
-            ${radios('alcunit', [['TRK', 'Tracks'], ['CYL', 'Cylinders']], 'TRK')}
-          </div>
-          <label class="row dirblk"><span>Directory blocks</span>
-            <input class="field num" name="dirblk" inputmode="numeric"></label>
-        </div>
-        <div class="row"><span>Volume / SMS</span>
-          <input class="field mid" name="volser" spellcheck="false" placeholder="VOLSER">
-          <input class="field mid" name="dataclass" spellcheck="false" placeholder="Data class">
-          <input class="field mid" name="storclass" spellcheck="false" placeholder="Storage class">
-        </div>
-        <p class="hint">Empty fields are left to SMS and the system defaults — with a model as well.</p>
+        ${allocationFields(!!forCopy)}
       </div>
       <div class="mf">
         <button type="button" class="btn" data-cancel>Cancel</button>
-        <button type="submit" class="btn pri">${forCopy ? 'Allocate and copy' : 'Allocate'}</button>
+        <button type="submit" class="btn pri">${forCopy ? `Allocate and ${verb}` : 'Allocate'}</button>
       </div>`;
 
     const form = box as HTMLFormElement;
-    const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
-    const template = form.elements.namedItem('template') as HTMLSelectElement;
-    const attrs = box.querySelector('.attrs') as HTMLElement;
-    const dirblkRow = box.querySelector('.dirblk') as HTMLElement;
-
-    field('name').value = suggestedName;
-    field('primary').value = '10';
-    field('secondary').value = '5';
-    field('dirblk').value = '20';
-    applyTemplate('fb80');
-    if (forCopy) {
-      const { spec } = forCopy;
-      (form.querySelector(`input[name="type"][value="${spec.type}"]`) as HTMLInputElement).checked = true;
-      (form.querySelector(`input[name="alcunit"][value="${spec.alcunit}"]`) as HTMLInputElement).checked = true;
-      field('recfm').value = spec.recfm;
-      field('lrecl').value = String(spec.lrecl);
-      field('blksize').value = spec.blksize ? String(spec.blksize) : '';
-      field('primary').value = String(spec.primary);
-      field('secondary').value = String(spec.secondary);
-      template.value = 'custom';
-    }
-    syncType();
-
-    function applyTemplate(id: string): void {
-      const shape = TEMPLATES[id];
-      if (!shape) return;
-      field('recfm').value = shape.recfm;
-      field('lrecl').value = String(shape.lrecl);
-      field('blksize').value = shape.blksize ? String(shape.blksize) : '';
-      if (shape.type) {
-        (form.querySelector(`input[name="type"][value="${shape.type}"]`) as HTMLInputElement).checked = true;
-        syncType();
-      }
-    }
-
-    /** Directory blocks only exist on an old-style PDS; a PDS/E grows its own. */
-    function syncType(): void {
-      dirblkRow.classList.toggle('hidden', selectedType() !== 'pds');
-    }
-
-    function selectedType(): DatasetSpec['type'] {
-      return (new FormData(form).get('type') as DatasetSpec['type']) ?? 'pdse';
-    }
-
-    box.addEventListener('change', (event) => {
-      const target = event.target as HTMLInputElement;
-      if (target === (template as HTMLElement)) applyTemplate(template.value);
-      if (target.name === 'type') syncType();
-    });
-    // Touching a shape field by hand means the template no longer describes it.
-    for (const name of ['recfm', 'lrecl', 'blksize']) {
-      field(name).addEventListener('input', () => { template.value = 'custom'; });
-    }
-    // With a model dataset every attribute is inherited, so leaving the fields
-    // editable would only suggest they still matter.
-    field('like').addEventListener('input', () => {
-      const modelled = field('like').value.trim().length > 0;
-      attrs.classList.toggle('disabled', modelled);
-      for (const element of attrs.querySelectorAll('input, select')) {
-        (element as HTMLInputElement).disabled = modelled;
-      }
-    });
+    const nameField = form.elements.namedItem('name') as HTMLInputElement;
+    nameField.value = suggestedName;
+    setupAllocation(form, forCopy?.spec);
 
     box.querySelector('[data-cancel]')?.addEventListener('click', () => resolve(undefined));
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       const data = new FormData(form);
       const name = String(data.get('name') ?? '').trim();
-      if (!name) return field('name').focus();
-      const like = String(data.get('like') ?? '').trim();
-      const type = selectedType();
-      resolve({
-        name,
-        spec: {
-          type,
-          recfm: String(data.get('recfm') ?? 'FB').trim() || 'FB',
-          lrecl: number(data.get('lrecl'), 80),
-          blksize: number(data.get('blksize'), 0),
-          primary: Math.max(1, number(data.get('primary'), 10)),
-          secondary: number(data.get('secondary'), 0),
-          alcunit: (data.get('alcunit') as DatasetSpec['alcunit']) ?? 'TRK',
-          dirblk: type === 'pds' ? Math.max(1, number(data.get('dirblk'), 20)) : undefined,
-          volser: text(data.get('volser')),
-          dataclass: text(data.get('dataclass')),
-          storclass: text(data.get('storclass')),
-          like: like || undefined,
-        },
-      });
+      if (!name) return nameField.focus();
+      resolve({ name, spec: readAllocation(data) });
     });
     return box;
   });
+}
+
+/** A single file becomes a sequential data set. F7 can also create libraries. */
+function allocationFields(sequential: boolean): string {
+  return `
+    <label class="row"><span>Like existing</span>
+      <input class="field" name="like" spellcheck="false" placeholder="${sequential ? "e.g. 'USER.MODEL' (sequential)" : "LIKE — empty: use the fields below"}"></label>
+    <div class="attrs">
+      ${sequential ? '<input type="hidden" name="type" value="seq">' : `
+      <div class="row"><span>Type</span>${radios('type', [
+        ['pdse', 'Library (PDS/E)'], ['pds', 'PDS'], ['seq', 'Sequential'],
+      ], 'pdse')}</div>`}
+      <label class="row"><span>Template</span>
+        <select class="field" name="template">
+          <option value="fb80">JCL and source — FB 80</option>
+          <option value="fba133">Listing — FBA 133</option>
+          <option value="vb255">Variable text — VB 255</option>
+          ${sequential ? '' : '<option value="load">Load module — U, PDS/E</option>'}
+          <option value="custom">Custom values</option>
+        </select></label>
+      <div class="row"><span>RECFM</span>
+        <input class="field num" name="recfm" spellcheck="false" title="RECFM" aria-label="RECFM">
+        <span class="unit">LRECL</span><input class="field num" name="lrecl" inputmode="numeric" aria-label="LRECL">
+        <span class="unit">BLKSIZE</span><input class="field num" name="blksize" inputmode="numeric" aria-label="BLKSIZE" placeholder="auto">
+      </div>
+      ${sequential ? '<p class="hint" data-room></p>' : ''}
+      <div class="row"><span>Space</span>
+        <input class="field num" name="primary" inputmode="numeric" title="Primary">
+        <span class="unit">+</span><input class="field num" name="secondary" inputmode="numeric" title="Secondary">
+        ${radios('alcunit', [['TRK', 'Tracks'], ['CYL', 'Cylinders']], 'TRK')}
+      </div>
+      ${sequential ? '' : `
+      <label class="row dirblk"><span>Directory blocks</span>
+        <input class="field num" name="dirblk" inputmode="numeric"></label>`}
+    </div>
+    <div class="row"><span>Volume / SMS</span>
+      <input class="field mid" name="volser" spellcheck="false" placeholder="VOLSER">
+      <input class="field mid" name="dataclass" spellcheck="false" placeholder="Data class">
+      <input class="field mid" name="storclass" spellcheck="false" placeholder="Storage class">
+    </div>
+    <p class="hint">Empty fields are left to SMS and the system defaults — with a model as well.</p>`;
+}
+
+function setupAllocation(form: HTMLFormElement, spec?: DatasetSpec): void {
+  const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
+  const template = form.elements.namedItem('template') as HTMLSelectElement;
+  const attrs = form.querySelector('.attrs') as HTMLElement;
+  const dirblkRow = form.querySelector('.dirblk');
+
+  field('primary').value = '10';
+  field('secondary').value = '5';
+  if (dirblkRow) field('dirblk').value = '20';
+  applyTemplate('fb80');
+  if (spec) {
+    (form.querySelector(`input[name="alcunit"][value="${spec.alcunit}"]`) as HTMLInputElement).checked = true;
+    field('recfm').value = spec.recfm;
+    field('lrecl').value = String(spec.lrecl);
+    field('blksize').value = spec.blksize ? String(spec.blksize) : '';
+    field('primary').value = String(spec.primary);
+    field('secondary').value = String(spec.secondary);
+    template.value = 'custom';
+  }
+  syncType();
+  template.addEventListener('change', () => applyTemplate(template.value));
+
+  // A mistyped LRECL must never silently become 80 on a transfer.
+  const room = form.querySelector('[data-room]');
+  if (room) {
+    const length = field('lrecl');
+    length.required = true;
+    for (const name of ['lrecl', 'blksize', 'primary', 'secondary']) field(name).pattern = '[0-9]+';
+    field('recfm').required = true;
+    field('recfm').pattern = '[A-Za-z]+';
+    const validateLength = () => {
+      const recfm = field('recfm').value.trim();
+      const lrecl = Number(length.value);
+      const error = transferLengthError(recfm, lrecl);
+      length.setCustomValidity(error);
+      room.textContent = error || (/^V/i.test(recfm)
+        ? `${lrecl - 4} data bytes per record. The record descriptor word uses 4 bytes.`
+        : `${lrecl} data bytes per record.`);
+    };
+    field('recfm').addEventListener('input', validateLength);
+    length.addEventListener('input', validateLength);
+    template.addEventListener('change', validateLength);
+    validateLength();
+  }
+
+  function applyTemplate(id: string): void {
+    const shape = TEMPLATES[id];
+    if (!shape) return;
+    field('recfm').value = shape.recfm;
+    field('lrecl').value = String(shape.lrecl);
+    field('blksize').value = shape.blksize ? String(shape.blksize) : '';
+    if (shape.type) {
+      (form.querySelector(`input[name="type"][value="${shape.type}"]`) as HTMLInputElement).checked = true;
+      syncType();
+    }
+  }
+
+  /** Directory blocks only exist on an old-style PDS; a PDS/E grows its own. */
+  function syncType(): void {
+    dirblkRow?.classList.toggle('hidden', new FormData(form).get('type') !== 'pds');
+  }
+
+  form.addEventListener('change', (event) => {
+    const target = event.target as HTMLInputElement;
+    if (target.name === 'type') syncType();
+  });
+  // Touching a shape field by hand means the template no longer describes it.
+  for (const name of ['recfm', 'lrecl', 'blksize']) {
+    field(name).addEventListener('input', () => { template.value = 'custom'; });
+  }
+  // With a model dataset every attribute is inherited, so leaving the fields
+  // editable would only suggest they still matter.
+  field('like').addEventListener('input', () => {
+    const modelled = field('like').value.trim().length > 0;
+    attrs.classList.toggle('disabled', modelled);
+    for (const element of attrs.querySelectorAll('input, select')) {
+      (element as HTMLInputElement).disabled = modelled;
+    }
+  });
+}
+
+function readAllocation(data: FormData): DatasetSpec {
+  const type = (data.get('type') as DatasetSpec['type']) ?? 'seq';
+  return {
+    type,
+    recfm: String(data.get('recfm') ?? 'FB').trim() || 'FB',
+    lrecl: number(data.get('lrecl'), 80),
+    blksize: number(data.get('blksize'), 0),
+    primary: Math.max(1, number(data.get('primary'), 10)),
+    secondary: number(data.get('secondary'), 0),
+    alcunit: (data.get('alcunit') as DatasetSpec['alcunit']) ?? 'TRK',
+    dirblk: type === 'pds' ? Math.max(1, number(data.get('dirblk'), 20)) : undefined,
+    volser: text(data.get('volser')),
+    dataclass: text(data.get('dataclass')),
+    storclass: text(data.get('storclass')),
+    like: text(data.get('like')),
+  };
 }
 
 /** The four shapes nearly every allocation actually is. */

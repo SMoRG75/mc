@@ -141,7 +141,7 @@ class Planner {
     const options = { ...defaults, mode: resolveMode(defaults, item.name, binaryExtensions) };
     // A file that will be made rather than written over may need a shape:
     // knowing that takes knowing whether it is there, even when overwriting.
-    const shaping = Boolean(target.newFile && source.measure) && options.mode !== 'binary';
+    const shaping = !options.allocate && Boolean(target.newFile && source.measure) && options.mode !== 'binary';
     // Nothing needs asking about in a folder this copy has just made.
     const there = merging && (options.onConflict !== 'overwrite' || shaping)
       && await target.exists(targetLoc, name);

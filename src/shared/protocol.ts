@@ -34,6 +34,11 @@ export interface PaneLocation {
   path: string;
 }
 
+/** An empty path or a wildcard lists data sets. A library lists its members. */
+export function isDatasetFilter(path: string): boolean {
+  return path === '' || path.includes('*') || path.includes('%');
+}
+
 export type EntryKind = 'up' | 'dir' | 'file' | 'link';
 
 /** One row in a pane. `cells` is keyed by the column ids the provider declared. */
@@ -144,7 +149,7 @@ export interface Capabilities {
 }
 
 /**
- * What F7 needs to allocate an MVS dataset.
+ * Allocation attributes for F7 and for new data sets in F5 and F6.
  *
  * Plain z/OSMF allocation attributes, so the webview can collect them without
  * knowing anything about Zowe. `like` is the ISPF 3.2 shortcut: when it names an
@@ -169,6 +174,13 @@ export interface DatasetSpec {
   like?: string;
 }
 
+/** Variable records include a four-byte record descriptor word in LRECL. */
+export function transferLengthError(recfm: string, lrecl: number): string {
+  if (!Number.isInteger(lrecl) || lrecl < 1) return 'Enter a positive integer for LRECL.';
+  if (/^V/i.test(recfm.trim()) && (lrecl < 5 || lrecl > 32756)) return 'Variable records need an LRECL from 5 to 32756.';
+  return '';
+}
+
 export interface TransferOptions {
   mode: 'text' | 'binary' | 'auto';
   codepage: string;
@@ -176,11 +188,7 @@ export interface TransferOptions {
   onConflict: 'ask' | 'overwrite' | 'skip' | 'newer';
   /** Destination pattern; `*` keeps the source name. */
   destination: string;
-  /**
-   * What a data set that is not there yet is allocated with before the file is
-   * written into it. Never from the dialog: the copy works it out per file,
-   * from the file's own lines, and asks when that is not the usual FB 80.
-   */
+  /** Explicit for this transfer, otherwise inferred per file. Only for new sequential data sets. */
   allocate?: DatasetSpec;
 }
 
@@ -324,7 +332,7 @@ export type HostMessage =
    * shape: the F7 dialog, filled in with `spec`, saying why in `note`. The
    * answer comes back as `allocated` with the same `id`.
    */
-  | { type: 'allocate'; id: string; name: string; spec: DatasetSpec; note: string }
+  | { type: 'allocate'; id: string; name: string; spec: DatasetSpec; note: string; move: boolean }
   /**
    * A search under way: the hits since the last one, and how far it has got.
    * `done` comes once, last, with what it had to leave out.

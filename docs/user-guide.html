@@ -373,7 +373,7 @@ footer { color: var(--muted); font-size: 14px; border-top: 1px solid var(--line)
   </div>
 
   <div class="setting">
-    <h3>Copying with F5</h3>
+    <h3>Copying with F5 and moving with F6</h3>
     <div class="cfg"><pre><span class="c">// Your site's EBCDIC code page. The default is IBM-277 (Denmark/Norway);</span>
 <span class="c">// IBM-037 is US, IBM-1140 is US with the euro sign, IBM-1047 is Unix-style Latin-1.</span>
 <span class="k">"mc.transfer.codepage"</span>: "IBM-1140",
@@ -385,7 +385,9 @@ footer { color: var(--muted); font-size: 14px; border-top: 1px solid var(--line)
 <span class="k">"mc.transfer.longLines"</span>: "abort"</pre><button class="copy" type="button">Copy</button></div>
     <ul>
       <li>Rather than turning the dialog off, you can keep it and press <kbd>Shift+F5</kbd> whenever you want last time's settings without being asked.</li>
-      <li>A file from your PC copied to a data set that is not there yet gets one shaped for it: a sequential FB 80 when every line fits in 80, and otherwise the allocation dialog opens with VB and a record length for the longest line, for you to accept or change. A file cannot be copied over a library (PDS); go into it and copy it in as a member.</li>
+      <li>To choose the record format, open the MVS data set list in the destination pane. Press <kbd>F5</kbd> or <kbd>F6</kbd> on the source file and select <strong>New data sets → Custom (sequential)</strong>. Enter the full destination name, then set RECFM, LRECL, block size and space, or enter a sequential model in <strong>Like existing</strong>. As in F7, put a fully qualified model name in apostrophes. The settings apply to new sequential data sets in this transfer only. Existing data sets and library members keep their own format.</li>
+      <li>For example, set <strong>RECFM</strong> to <code>VB</code> and <strong>LRECL</strong> to <code>1028</code> for 1024 data bytes and a four-byte record descriptor word. For text, <strong>Long lines → Truncate</strong> discards the excess on each line. With <kbd>F6</kbd> the original file is deleted after a successful transfer, including when lines were truncated.</li>
+      <li>With <strong>Automatic</strong> (the default), a local text file copied to a new data set gets a format based on its contents: a sequential FB 80 when every line fits in 80, and otherwise the allocation dialog opens with VB and a record length for the longest line, for you to accept or change. A file cannot be copied over a library (PDS); go into it and copy it in as a member.</li>
       <li>Leave <code>longLines</code> on <code>abort</code>. <code>truncate</code> cuts the ends off long lines without telling you, which easily breaks JCL; <code>wrap</code> continues the line on the next record.</li>
     </ul>
   </div>

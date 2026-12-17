@@ -807,7 +807,7 @@ export class CommanderPanel {
       entries: entryIds.map((id) => this.entry(from, id)),
       options, move, binaryExtensions: settings.binaryExtensions(),
       ask: (name, where, many) => askConflict(name, target.label(where), many),
-      allocate: (name, _where, file) => this.askAllocation(name, file),
+      allocate: (name, _where, file) => this.askAllocation(name, file, move),
       signal: new AbortController().signal,
     });
     if (plan.problems.length > 0) {
@@ -832,11 +832,11 @@ export class CommanderPanel {
    * allocate a data set for, and the answer: the same dialog the user knows,
    * with the same fields, rather than a second way of describing a data set.
    */
-  private askAllocation(name: string, file: NewFile): Promise<DatasetSpec | undefined> {
+  private askAllocation(name: string, file: NewFile, move: boolean): Promise<DatasetSpec | undefined> {
     const id = randomBytes(8).toString('hex');
     return new Promise((resolve) => {
       this.allocations.set(id, resolve);
-      this.post({ type: 'allocate', id, name, spec: file.dataset, note: file.ask ?? '' });
+      this.post({ type: 'allocate', id, name, move, spec: file.dataset, note: file.ask ?? '' });
     });
   }
 

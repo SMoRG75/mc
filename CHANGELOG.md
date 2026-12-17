@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **F5 and F6.** Choose *New data sets → Custom (sequential)* to set
+  allocation attributes or use a sequential LIKE model when copying or
+  moving files to MVS. Automatic allocation remains the default. Wrap,
+  Truncate and Abort use the space available for text in each record.
+- **MVS name conflicts.** A longer catalog entry such as `USER.OUT.OLD`
+  no longer makes F5 or F6 treat `USER.OUT` as an existing data set and
+  skip automatic allocation.
+- **Transfer destination.** The dialog identifies the destination even
+  when a remote pane uses the default profile.
+
 ## 1.5.1 — 2026-12-13
 
 [Release notes](https://github.com/SMoRG75/mc/releases/tag/v1.5.1) ·

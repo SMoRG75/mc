@@ -2,6 +2,7 @@ import type {
   EntryDto, FavouriteDto, HostMessage, PaneId, PaneLocation, ProfileDto,
   SearchQuery, TransferJobDto, TransferOptions,
 } from '../src/shared/protocol';
+import { isDatasetFilter } from '../src/shared/protocol';
 import { Pane } from './pane';
 import { Dispatcher, type Action } from './keymap';
 import {
@@ -255,8 +256,8 @@ class App {
         searchUpdate(message);
         break;
       case 'allocate': {
-        const { id, name, spec, note } = message;
-        void datasetDialog(name, { spec, note }).then((answer) => {
+        const { id, name, spec, note, move } = message;
+        void datasetDialog(name, { spec, note, move }).then((answer) => {
           send({ type: 'allocated', id, spec: answer?.spec });
         });
         break;
@@ -399,9 +400,7 @@ class App {
         const options = action === 'copyNoDialog'
           ? this.defaults
           : await transferDialog(
-            this.defaults, this.codepages, describeSelection(pane.selection),
-            target?.profile || 'local disk', target?.kind === 'ds' ? target.path : '',
-            action === 'move',
+            this.defaults, this.codepages, pane.selection, target, action === 'move',
           );
         if (!options) return;
         // The host writes the pick to the settings; holding on to it here keeps
@@ -596,11 +595,6 @@ function uncomparable(entry: EntryDto | undefined, side: 'left' | 'right'): stri
   return undefined;
 }
 
-/** Same rule as the provider's: a wildcard or an empty path is a filter. */
-function isDatasetFilter(path: string): boolean {
-  return path === '' || path.includes('*') || path.includes('%');
-}
-
 /**
  * What to put in the name field.
  *
@@ -613,16 +607,6 @@ function isDatasetFilter(path: string): boolean {
 function highLevelQualifier(filter: string): string {
   const stem = filter.replace(/\.?[*%][^.]*$/, '').replace(/\.$/, '');
   return stem ? `'${stem}.` : '';
-}
-
-/** `1 file`, `3 folders`, `2 folders and 5 files`. */
-function describeSelection(entries: EntryDto[]): string {
-  const folders = entries.filter((entry) => entry.kind === 'dir').length;
-  const files = entries.length - folders;
-  const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
-  if (folders === 0) return count(files, 'file');
-  if (files === 0) return count(folders, 'folder');
-  return `${count(folders, 'folder')} and ${count(files, 'file')}`;
 }
 
 /** 1,234 B, 12.3 MB — binary units, as the transfer is measured in them. */

@@ -250,7 +250,25 @@ body.filtering .pathbar { color: var(--marked); }
   font-size: 12.5px;
 }
 /* The allocation form carries three fields on some rows and needs the room. */
-.modal.alloc { width: min(600px, 92vw); }
+.modal.alloc {
+  display: flex;
+  flex-direction: column;
+  width: min(600px, 92vw);
+  top: min(60px, 5vh);
+  max-height: 90vh;
+}
+.modal.alloc .mb { overflow: auto; }
+/* Wrapped rows must keep their full height when the body scrolls. */
+.modal.alloc .mb > *, .modal.alloc .allocation > *, .modal.alloc .attrs > * { flex-shrink: 0; }
+.modal.alloc .row { flex-wrap: wrap; height: auto; }
+@media (max-width: 610px) {
+  .modal.alloc .row > span:first-child { width: 100%; }
+  .modal.alloc .mb .hint { margin-left: 0; }
+  .modal.alloc .row { gap: 5px 8px; }
+}
+.modal.alloc .field { min-width: 0; }
+.modal.alloc .allocation { margin: 0; padding: 0; border: 0; min-width: 0; }
+.modal.alloc .allocation:not([hidden]) { display: flex; flex-direction: column; gap: 9px; }
 .modal .mh {
   display: flex;
   justify-content: space-between;
@@ -284,7 +302,7 @@ body.filtering .pathbar { color: var(--marked); }
 }
 .field.short { max-width: 160px; }
 .field.num { flex: none; width: 74px; }
-.field.mid { flex: none; width: 106px; }
+.field.mid { flex: none; width: 126px; }
 /* A select drawn like the input above it rather than by the OS: same height,
    border and width, VS Code's dropdown colours, and a chevron made of two
    gradients so it follows the theme's foreground instead of a fixed image. */
