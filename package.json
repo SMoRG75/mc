@@ -549,22 +549,25 @@
     "vscode:prepublish": "npm run typecheck && npm test && npm run package"
   },
   "dependencies": {
-    "@zowe/secrets-for-zowe-sdk": "^8.38.0"
+    "@zowe/secrets-for-zowe-sdk": "^8.44.3"
   },
   "devDependencies": {
-    "@types/node": "^26.6.3",
-    "@types/vscode": "^1.138.0",
-    "@vscode/vsce": "^4.0.0",
-    "@zowe/core-for-zowe-sdk": "^8.43.0",
-    "@zowe/imperative": "^8.43.0",
-    "@zowe/zos-files-for-zowe-sdk": "^8.43.0",
-    "@zowe/zos-jobs-for-zowe-sdk": "^8.43.0",
+    "@types/node": "^26.6.12",
+    "@types/vscode": "1.138.0",
+    "@vscode/vsce": "^4.1.1",
+    "@zowe/core-for-zowe-sdk": "^8.44.5",
+    "@zowe/imperative": "^8.44.5",
+    "@zowe/zos-files-for-zowe-sdk": "^8.44.5",
+    "@zowe/zos-jobs-for-zowe-sdk": "^8.44.5",
     "esbuild": "^0.28.2",
     "ibmmq": "^2.1.11",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "overrides": {
     "minimatch": "^11.0.7",
     "cross-spawn": "^7.1.1"
+  },
+  "allowScripts": {
+    "@zowe/secrets-for-zowe-sdk@8.44.3": true
   }
 }
