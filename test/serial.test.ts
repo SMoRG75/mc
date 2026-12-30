@@ -96,5 +96,6 @@ test('ISPT036 is explained as the collision it is', () => {
   });
   assert.equal(message, 'z/OSMF could not open your ISPF profile: another request of yours was using it.');
   assert.match(detail ?? '', /Zowe Explorer, Zowe CLI, or an ISPF session of your own/);
+  assert.match(detail ?? '', /or from Mainframe Commander itself/);
   assert.match(detail ?? '', /TBOPEN issued for table ISPSPROF/, 'the original stays underneath');
 });

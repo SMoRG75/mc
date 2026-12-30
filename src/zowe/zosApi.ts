@@ -2,6 +2,7 @@ import { Create, Delete, Download, Get, HRecall, List, Rename, Upload, Utilities
 import { DeleteJobs, DownloadJobs, GetJobs, SubmitJobs } from '@zowe/zos-jobs-for-zowe-sdk';
 import type { AbstractSession } from '@zowe/imperative';
 import { issueConsole } from './console';
+import { whenProfileFree } from './profileInUse';
 import { issueTso, type TsoReply } from './tso';
 import { codesetOf } from './version';
 
@@ -32,9 +33,43 @@ export interface ZosApi {
   SubmitJobs: Pick<typeof SubmitJobs, 'submitJob' | 'submitJcl' | 'submitUSSJob'>;
 }
 
-/** The SDKs themselves: what a zosmf profile goes through. */
+/** `owner[name]`, tried again when the user's ISPF profile was in use. */
+function again<T, K extends keyof T>(owner: T, name: K): T[K] {
+  const call = (...args: unknown[]) =>
+    whenProfileFree(() => (owner[name] as (...given: unknown[]) => Promise<unknown>).apply(owner, args));
+  return call as T[K];
+}
+
+const UPLOAD_AGAIN = { bufferToUssFile: again(Upload, 'bufferToUssFile') };
+
+/**
+ * The SDKs themselves: what a zosmf profile goes through.
+ *
+ * The file services are what can find the ISPF profile in use. A download is
+ * tried again by `pacedDownload`, and an upload from a stream by whoever can
+ * read the stream once more. The job services run without that address space.
+ */
 export const ZOSMF_API: ZosApi = {
-  List, Get, Download, Upload, Create, Delete, Rename, HRecall, Utilities,
+  List: { dataSet: again(List, 'dataSet'), allMembers: again(List, 'allMembers'), fileList: again(List, 'fileList') },
+  Get: { dataSet: again(Get, 'dataSet'), USSFile: again(Get, 'USSFile') },
+  Download,
+  Upload: {
+    bufferToDataSet: again(Upload, 'bufferToDataSet'),
+    // The SDK tags the file in a request of its own, after the upload. When that
+    // one is what failed, the file has been saved, and has an ETag this save no
+    // longer matches: another attempt would blame somebody else for the change.
+    bufferToUssFile: (session, path, data, options) =>
+      (options?.etag ? Upload : UPLOAD_AGAIN).bufferToUssFile(session, path, data, options),
+    streamToDataSet: (...args) => Upload.streamToDataSet(...args),
+    streamToUssFile: (...args) => Upload.streamToUssFile(...args),
+  },
+  Create: {
+    dataSet: again(Create, 'dataSet'), dataSetLike: again(Create, 'dataSetLike'), uss: again(Create, 'uss'),
+  },
+  Delete: { dataSet: again(Delete, 'dataSet'), ussFile: again(Delete, 'ussFile') },
+  Rename: { dataSet: again(Rename, 'dataSet'), dataSetMember: again(Rename, 'dataSetMember') },
+  HRecall: { dataSet: again(HRecall, 'dataSet') },
+  Utilities: { renameUSSFile: again(Utilities, 'renameUSSFile') },
   GetJobs, DownloadJobs, DeleteJobs, SubmitJobs,
 };
 
@@ -69,7 +104,8 @@ export function zosmfHost(session: AbstractSession): ZosHost {
  * which ASCII code set it is in, and writing one back takes the name.
  */
 async function zosmfTag(session: AbstractSession, path: string): Promise<string | undefined> {
-  const answer = await Utilities.putUSSPayload(session, path, { request: 'chtag', action: 'list' });
+  const answer = await whenProfileFree(() =>
+    Utilities.putUSSPayload(session, path, { request: 'chtag', action: 'list' }));
   const { stdout } = JSON.parse(answer.toString()) as { stdout?: string[] };
   if (typeof stdout?.[0] !== 'string') throw new Error(`z/OSMF did not say what ${path} is tagged with.`);
   return codesetOf(stdout[0]);

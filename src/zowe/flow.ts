@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as diagnostics from 'node:diagnostics_channel';
 import type { ClientRequest, IncomingMessage } from 'node:http';
-import { pipeline, Transform, type Readable, type TransformCallback, type Writable } from 'node:stream';
+import { finished, pipeline, Transform, Writable, type Readable, type TransformCallback } from 'node:stream';
+import { whenProfileFree } from './profileInUse';
 
 /**
  * Backpressure and cancellation for the Zowe SDK's streaming calls.
@@ -53,15 +54,45 @@ export function pacedUpload<T>(
 }
 
 /**
- * Runs `call` — one SDK download writing into `sink` — pausing the response
- * whenever `sink` has more than it can take.
+ * Runs `call` — one SDK download writing into the stream it is given — pausing
+ * the response whenever `sink` has more than it can take.
+ *
+ * That stream is not `sink` itself, because the SDK ends it before it reports
+ * that the host answered with an error. In a copy the end of the source is what
+ * finishes the target: a member that could not be read would replace the file
+ * it was copied to with an empty one. So `sink` is ended here, and only once
+ * the download has succeeded. It also leaves `sink` as it was for a new attempt.
  */
-export function pacedDownload<T>(
+export async function pacedDownload<T>(
   sink: Writable, signal: AbortSignal, call: (sink: Writable) => Promise<T>,
 ): Promise<T> {
-  return track(signal, (request) => {
-    request.once('response', (response: IncomingMessage) => pace(response, sink));
-  }, () => call(sink));
+  const result = await whenProfileFree(() => {
+    const body = new Writable({
+      write: (chunk: Buffer, _encoding, done) => { sink.write(chunk, done); },
+    });
+    // The error is the sink's own, and reported there.
+    body.on('error', () => undefined);
+    // A chunk a destroyed sink had not taken is never answered for, and the SDK
+    // would wait for it: closing its own stream is what makes it give up.
+    const onClose = () => { body.destroy(); };
+    sink.once('close', onClose);
+    return track(signal, (request) => {
+      request.once('response', (response: IncomingMessage) => pace(response, body));
+    }, () => call(body)).finally(() => sink.off('close', onClose));
+  }, signal);
+  await ended(sink, signal);
+  return result;
+}
+
+/** Ends `sink` and waits until it has taken everything. */
+function ended(sink: Writable, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    finished(sink, { readable: false, signal }, (err) => {
+      if (err) reject(signal.aborted ? signal.reason : err);
+      else resolve();
+    });
+    sink.end();
+  });
 }
 
 /**

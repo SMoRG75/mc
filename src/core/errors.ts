@@ -26,6 +26,14 @@ export function describeError(err: unknown): { message: string; detail?: string 
   return tsoTrouble(described) ?? described;
 }
 
+/** z/OSMF could not start, as another request of the user's held the ISPF profile: see `tsoTrouble`. */
+export function isProfileInUse(err: unknown): boolean {
+  const { message, detail } = describeRaw(err);
+  return collided(`${message}\n${detail ?? ''}`);
+}
+
+const collided = (said: string): boolean => /TSO Prompt when expecting/i.test(said) && /ISPT036/.test(said);
+
 /**
  * z/OSMF runs its file services in a TSO address space of the user's own. When
  * that address space stops — at a prompt, or by not answering at all — every
@@ -56,14 +64,15 @@ function tsoTrouble(described: { message: string; detail?: string }): { message:
     + 'number, for instance — and a system programmer has to look at it.';
 
   // The prompt z/OSMF saw is in the body, and one of them has a known cause.
-  if (prompt && /ISPT036/.test(original)) {
+  if (collided(original)) {
     return {
       message: 'z/OSMF could not open your ISPF profile: another request of yours was using it.',
       detail: 'z/OSMF runs file services in a TSO address space that logs on with ISPF. With two '
         + 'requests at once it starts a second address space, which finds your ISPF profile '
-        + '(ISPSPROF) held by the first and stops at ISPT036. Mainframe Commander sends these '
-        + 'requests one at a time, so the other one came from elsewhere at the same moment: '
-        + 'Zowe Explorer, Zowe CLI, or an ISPF session of your own. Press F2 to try again.\n\n'
+        + '(ISPSPROF) held by the first and stops at ISPT036. The other one can have come from '
+        + 'Zowe Explorer, Zowe CLI, or an ISPF session of your own, or from Mainframe Commander '
+        + 'itself, which reads and writes several files at once. Try again in a moment. If it '
+        + 'keeps coming back when you copy or search, set mc.transfer.concurrency to 1.\n\n'
         + original,
     };
   }

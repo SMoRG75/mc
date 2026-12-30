@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **A copy whose source cannot be read no longer empties the target.** When the
+  host refused to hand over a member or file in the middle of `F5` or `F6`,
+  the copy failed as it should, but a file of that name on another system, or
+  in USS or MVS, had already been replaced with an empty one.
+- **A collision over the ISPF profile is tried again.** When z/OSMF cannot open
+  your ISPF profile because another request has it (`ISPT036`), mc waits and
+  asks again, up to three times in 3.5 seconds. The message that comes if it
+  still fails no longer says that the other request came from outside mc.
+
 ## 1.5.3 — 2026-12-30
 
 [Release notes](https://github.com/SMoRG75/mc/releases/tag/v1.5.3) ·

@@ -19,6 +19,7 @@ import { fixedRecords, lengthPrefixed, type Records } from '../core/records';
 import { fitToRecordLength, RecordFitter, resolveMode } from '../core/text';
 import { textOf } from '../core/charset';
 import { pacedDownload, pacedUpload } from '../zowe/flow';
+import { whenProfileFree } from '../zowe/profileInUse';
 import { openVersion, saveVersion } from '../zowe/version';
 import type { ZosHost } from '../zowe/zosApi';
 
@@ -543,7 +544,7 @@ export class DsProvider implements PaneProvider {
     const records = pipeline(source, new RecordFitter(lrecl, options.longLines), () => undefined);
     const text = { encoding: options.codepage };
     await (options.longLines === 'abort'
-      ? spooled(records, signal, (replay) => upload(replay, text))
+      ? spooled(records, signal, (open) => whenProfileFree(() => upload(open(), text), signal))
       : upload(records, text));
   }
 

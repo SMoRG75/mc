@@ -412,6 +412,7 @@ src/
 └─ zowe/
    ├─ sessions.ts          ProfileInfo → session or host, cached per profile name
    ├─ zosApi.ts            The z/OS calls the providers make, and a zosmf profile's way in
+   ├─ profileInUse.ts      Another attempt when z/OSMF finds the ISPF profile in use
    ├─ version.ts           ETags for F4 and Ctrl+S, and what a USS file is tagged with
    ├─ rse.ts               An rse profile's way in: the same calls, through IBM's RSE API plug-in
    ├─ tso.ts               TSO commands through z/OSMF's stateless TSO service
@@ -647,8 +648,12 @@ Known limitations:
   Use `F3` to view or `F4` to edit the selected member even when it falls
   beyond the first page of the original listing.
 - Transfers run in parallel. Concurrent listings were shown to collide over
-  the user's ISPF profile and are sent one at a time; concurrent reads were
-  measured not to, concurrent writes have not been measured.
+  the user's ISPF profile and are sent one at a time; concurrent reads do so
+  rarely, once in some 200 on Z Xplore, and are tried again. So are writes
+  that can be sent twice, which leaves out what is streamed as it is read — a
+  copy into USS, and one into a data set that is binary or has *Long lines* on
+  Wrap or Truncate — and `Ctrl+S` on a USS file. Those fail with a message that
+  says why. `mc.transfer.concurrency` 1 makes it rarer still.
 - **A user with no console authority at all has not been tried.** A command
   beyond the user's authority is answered by the console (`IEE345I`), and
   that is shown as it is. But how z/OSMF refuses someone who may not use its

@@ -50,7 +50,8 @@ export class SessionManager {
    * Two at once make z/OSMF start a second TSO address space for the user,
    * which cannot open the ISPF profile the first one holds and stops at
    * `ISPT036 Table in use`; see `Serializer`. Reading and writing content was
-   * measured not to, so transfers stay parallel and do not go through here.
+   * measured to do so only rarely, so transfers stay parallel and do not go
+   * through here; `whenProfileFree` tries again when it does happen.
    */
   fileService<T>(session: AbstractSession, call: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     return this.fileServices.run(userKey(session), call, signal);
