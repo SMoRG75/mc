@@ -10,6 +10,7 @@ import { LocalProvider } from '../src/providers/localProvider';
 import { UssProvider } from '../src/providers/ussProvider';
 import type { SessionManager } from '../src/zowe/sessions';
 import type { PaneLocation, TransferOptions } from '../src/shared/protocol';
+import { fakeZosmf } from './support/zosmf';
 
 const options = (over: Partial<TransferOptions> = {}): TransferOptions => ({
   mode: 'binary', codepage: 'IBM-037', longLines: 'abort', onConflict: 'ask', destination: '*',
@@ -337,4 +338,26 @@ test('move cleanup never falls back to deleting a whole library', async () => {
   const kept = await removeMovedFolders(source, [{ entry, parentLoc, inside }], new AbortController().signal);
   assert.equal(deleted, false);
   assert.match(kept.join(), /USER.LIB: kept/);
+});
+
+test('a copy to USS lists the target once, however many files there are, and the root like any directory', async () => {
+  const names = Array.from({ length: 20 }, (_, i) => `f${i}`);
+  const root = await tree(Object.fromEntries(names.map((name) => [name, 'x'])));
+  for (const at of ['/u/me', '']) {
+    const host = await fakeZosmf({ uss: { f3: { bytes: Buffer.from('old') } } });
+    try {
+      const asked: string[] = [];
+      const plan = await planCopy(request({
+        sourceLoc: { kind: 'local', profile: '', path: root }, targetLoc: { kind: 'uss', profile: 'p', path: at },
+        target: host.uss, entries: await entries(root, ...names),
+        ask: async (name) => { asked.push(name); return { answer: 'skip', all: false }; },
+      }));
+      assert.deepEqual(plan.problems, []);
+      assert.deepEqual(asked, ['f3']);
+      assert.equal(plan.requests.length, 19);
+      assert.equal(host.requests.length, 1);
+    } finally {
+      host.close();
+    }
+  }
 });

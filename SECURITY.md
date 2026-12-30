@@ -6,10 +6,10 @@ Security fixes go into the latest minor release on the
 [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=ubidk.mainframe-commander).
 Older releases are not patched; update the extension to get a fix.
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 1.2.x   | :white_check_mark: |
-| < 1.2   | :x:                |
+| Version              | Supported          |
+| -------------------- | ------------------ |
+| Latest minor release | :white_check_mark: |
+| Anything older       | :x:                |
 
 ## Reporting a Vulnerability
 
@@ -22,7 +22,7 @@ Report it privately through GitHub instead: on the
 Include what you can of:
 
 - the mc version, VS Code version and operating system
-- the profile type involved (`zosmf` or `rse`)
+- the profile type involved (`zosmf`, `rse` or `mqi`)
 - the steps that show the problem, and what an attacker gains from it
 
 Leave out real passwords, tokens, certificates and host names. A

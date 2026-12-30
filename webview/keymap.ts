@@ -122,7 +122,7 @@ export const SHORTCUTS: readonly {
       ['Alt+F3', 'View the records through a copybook — the file under the cursor in the other pane, or the one last used'],
       ['F4', 'Edit'],
       ['F5', 'Copy to the other pane'],
-      ['Shift+F5', 'Copy with the last settings, no dialog'],
+      ['Shift+F5', 'Copy at once with the mc.transfer settings, no dialog'],
       ['F6', 'Move to the other pane — folders too'],
       ['Shift+F6', 'Rename'],
       ['F7', 'New member, folder or dataset'],
@@ -136,7 +136,7 @@ export const SHORTCUTS: readonly {
     rows: [
       ['Alt+F7', 'Find files below here by name, and by text inside them'],
       ['Ctrl+S', 'Quick filter: type to narrow, Enter keeps it, Esc clears it'],
-      ['Ctrl+F', 'Change what the pane is a filter of — owner and job name on JES'],
+      ['Ctrl+F', 'Change what the pane is a filter of — owner and job name on JES, queues on MQ'],
       ['Ctrl+F3', 'Sort by the next column'],
       ['Ctrl+Shift+F3', 'Reverse the sort'],
     ],

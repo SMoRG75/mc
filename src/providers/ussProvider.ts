@@ -249,10 +249,13 @@ export class UssProvider implements PaneProvider {
   }
 
   async exists(loc: PaneLocation, name: string): Promise<boolean> {
+    return (await this.names(loc)).has(name);
+  }
+
+  async names(loc: PaneLocation): Promise<ReadonlySet<string>> {
     const { session, api } = await this.sessions.host(this.kind, loc.profile);
-    const response = await this.sessions.fileService(session, () => api.List.fileList(session, loc.path, {}));
-    const items = (response.apiResponse?.items ?? []) as ZosmfUssItem[];
-    return items.some((item) => item.name === name);
+    const response = await this.sessions.fileService(session, () => api.List.fileList(session, loc.path || '/', {}));
+    return new Set(((response.apiResponse?.items ?? []) as ZosmfUssItem[]).map((item) => item.name));
   }
 
   sameFile(entry: Entry, target: PaneLocation, name: string): boolean {

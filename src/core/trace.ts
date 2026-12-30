@@ -22,7 +22,7 @@ let listening = false;
 
 /** The provider methods that do something, as opposed to working something out. */
 const TRACED = new Set<string>([
-  'list', 'lookup', 'read', 'write', 'open', 'save', 'readTo', 'writeFrom', 'exists',
+  'list', 'lookup', 'read', 'write', 'open', 'save', 'readTo', 'writeFrom', 'exists', 'names',
   'remove', 'removeEmptyFolder', 'rename', 'create', 'submit', 'folder', 'recall', 'resolve',
 ]);
 

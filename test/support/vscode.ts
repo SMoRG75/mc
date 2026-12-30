@@ -19,6 +19,8 @@ export const stub = {
   /** Sends the panel a message, as its webview would. */
   receive: undefined as ((message: unknown) => void) | undefined,
   config: {} as Record<string, unknown>,
+  /** Closes the panel, as the user closing its tab. */
+  closePanel: () => {},
 
   reset(): void {
     stub.documents = [];
@@ -82,6 +84,7 @@ export const ProgressLocation = { Notification: 15 };
 export const ConfigurationTarget = { Global: 1, Workspace: 2, WorkspaceFolder: 3 };
 
 const documentChanged = new EventEmitter<{ document: Document }>();
+const configurationChanged = new EventEmitter<{ affectsConfiguration(section: string): boolean }>();
 const nothing = () => new Disposable(() => undefined);
 
 /** What VS Code does after a document's text or its unsaved mark has changed. */
@@ -89,11 +92,18 @@ export function documentHasChanged(document: Document): void {
   documentChanged.fire({ document });
 }
 
+/** Sets `mc.<key>`, as the user editing the settings. */
+export function changeSetting(key: string, value: unknown): void {
+  stub.config[key] = value;
+  const changed = `mc.${key}`;
+  configurationChanged.fire({ affectsConfiguration: (section) => changed === section || changed.startsWith(`${section}.`) });
+}
+
 export const workspace = {
   get textDocuments() { return stub.documents; },
   registerFileSystemProvider: nothing,
   onDidChangeTextDocument: documentChanged.event,
-  onDidChangeConfiguration: nothing,
+  onDidChangeConfiguration: configurationChanged.event,
   getConfiguration: () => ({
     get: (key: string) => stub.config[key],
     inspect: () => undefined,
@@ -115,8 +125,10 @@ export const window = {
   showErrorMessage: async () => undefined,
   createWebviewPanel: () => {
     const disposed = new EventEmitter<void>();
+    stub.closePanel = () => disposed.fire();
     return {
       active: true,
+      visible: true,
       reveal: () => undefined,
       dispose: () => disposed.fire(),
       onDidDispose: disposed.event,

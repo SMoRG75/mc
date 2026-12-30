@@ -44,7 +44,22 @@ export interface MessageDescriptor {
   feedback: number;
   /** MQRO_* options: the reports asked for. Put back as they were when a message is replaced. */
   report?: number;
+  /** For a message that is part of something larger, or may be split; left out for all others. */
+  group?: MessageGroup;
 }
+
+/** Where a message belongs in a group, and a segment in its message: the MQMD's version 2 fields. */
+export interface MessageGroup {
+  groupId: Buffer;
+  msgSeqNumber: number;
+  offset: number;
+  /** MQMF_* flags, never none. */
+  msgFlags: number;
+  originalLength: number;
+}
+
+/** MQMF_SEGMENT and MQMF_LAST_SEGMENT. */
+export const SEGMENT_FLAGS = 0x2 | 0x4;
 
 /** A message as the listing found it: where, how long, and how it starts. */
 export interface BrowsedMessage {

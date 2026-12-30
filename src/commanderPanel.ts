@@ -253,6 +253,9 @@ export class CommanderPanel {
         if (event.affectsConfiguration('mc.favourites')) {
           this.post({ type: 'favourites', favourites: settings.favourites() });
         }
+        if (event.affectsConfiguration('mc.transfer')) {
+          this.post({ type: 'transferSettings', ...transferSettings() });
+        }
         if (event.affectsConfiguration('mc.theme')) {
           this.post({ type: 'theme', theme: settings.theme() });
         }
@@ -294,8 +297,7 @@ export class CommanderPanel {
             type: 'init',
             panes: { left: this.panes.left.location, right: this.panes.right.location },
             profiles: await this.sessions.profiles().catch(() => []),
-            defaults: settings.transferDefaults(),
-            codepages: settings.codepages(),
+            ...transferSettings(),
             favourites: settings.favourites(),
             commandHistory: this.commandHistory,
           });
@@ -525,6 +527,7 @@ export class CommanderPanel {
       this.post({ type: 'error', pane, message, detail });
       if (err instanceof MqNotInstalled) this.offerMqInstall();
     } finally {
+      if (state.inFlight === controller) state.inFlight = undefined;
       if (!controller.signal.aborted) this.post({ type: 'busy', pane, busy: false });
     }
   }
@@ -959,8 +962,14 @@ export class CommanderPanel {
       );
       if (answer !== 'Delete') return;
     }
-    await provider.remove(location, entries);
-    await this.refresh(pane);
+    try {
+      await provider.remove(location, entries);
+    } finally {
+      // Also when it stopped halfway: what went before that is gone, and a row
+      // still showing it would be deleted again, or trusted to be there.
+      const here = (['left', 'right'] as PaneId[]).filter((p) => sameLocation(this.panes[p].location, location));
+      await Promise.all(here.map((p) => this.refresh(p)));
+    }
   }
 
   private async submit(pane: PaneId, entryIds: string[]): Promise<void> {
@@ -1380,7 +1389,10 @@ export class CommanderPanel {
     this.jesTimer = setInterval(() => {
       if (!this.panel.visible) return;
       for (const pane of ['left', 'right'] as PaneId[]) {
-        if (this.panes[pane].location.kind === 'jes') void this.refresh(pane);
+        const { location, inFlight } = this.panes[pane];
+        // A refresh aborts the one before it, so a queue that takes longer to
+        // list than the interval would never be shown.
+        if (location.kind === 'jes' && !inFlight) void this.refresh(pane);
       }
     }, seconds * 1000);
   }
@@ -1512,6 +1524,13 @@ function emptyListing(location: PaneLocation): ListingDto {
     status: '',
     truncated: false,
     capabilities: { write: false, delete: false, rename: false, create: false, submit: false },
+  };
+}
+
+/** What the webview starts a copy with, and whether it asks first. */
+function transferSettings(): { defaults: TransferOptions; codepages: string[]; skipDialog: boolean } {
+  return {
+    defaults: settings.transferDefaults(), codepages: settings.codepages(), skipDialog: settings.skipDialog(),
   };
 }
 

@@ -30,8 +30,34 @@
   macOS, `F5` and `F6` sent the CR of a file with Windows line ends along.
 - **`F8` deletes where it asked.** A pane that moved to another system while
   the question was open could have the delete sent there.
+- **`F8` that fails halfway shows what is left.** The panes list again before
+  the error is shown. Rows already deleted used to stay.
+- **Copying many files to USS starts sooner.** The target directory is listed
+  once per copy, not once per file. Copying into the root directory of a pane
+  that has just been switched to USS works too; every file was refused there.
+- **`mc.transfer.skipDialog` works.** With it on, `F5` copies at once with the
+  `mc.transfer` settings. It had no effect before. `F6` still shows the
+  dialog. Changes to the `mc.transfer` settings now apply without reopening
+  the panel.
+
+### JES
+
+- **A slow job list is no longer started over.** The automatic refresh waits
+  for a listing that is still running, so a queue that takes longer to list
+  than `mc.jes.autoRefreshSeconds` is shown.
+- **A cut-off job list says so.** z/OSMF returns at most 1000 jobs. A list that
+  long is marked *truncated*; `Ctrl+F` narrows it down.
+
+### MQ
+
+- **Messages keep their place in a group.** `F4`, `F5` and `F6` between MQ
+  panes keep GroupId, sequence number, offset and flags, which were lost.
+- `F4` refuses a segment of a larger message, since the message could not be
+  put together again if its length changed.
 
 ### Dependencies
+
+- The Zowe SDK is updated to 8.46.
 
 - `sanitize-html`, `domutils` and `parse5` are updated to versions without
   known vulnerabilities. The first two come with the Zowe SDK.

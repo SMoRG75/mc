@@ -283,7 +283,7 @@ footer { color: var(--muted); font-size: 14px; border-top: 1px solid var(--line)
     <div class="row"><div><kbd>F3</kbd> <kbd>F4</kbd></div><div>View · edit in VS Code's own editor</div></div>
     <div class="row"><div><kbd>Alt+F3</kbd></div><div>View a data set's records through a COBOL copybook, a field to a column, as in File Manager. The copybook is the file the cursor is on in the other pane; after the first time it is remembered for that data set. In the view, <kbd>F</kbd> chooses the fields to show and <kbd>/</kbd> filters the records, such as <code>CUST-STATUS = 'A' AND CUST-BALANCE &gt; 1000</code>; <b>Save…</b> keeps both as a template for every data set viewed through that copybook. With several 01-levels, <b>Identify…</b> says which records are each layout's, such as <code>REC-TYPE = 'H'</code>. <b>Export…</b> writes the copybook with the template in front of it, to put in a library your team reads: <kbd>Alt+F3</kbd> with the cursor on that file applies the template</div></div>
     <div class="row"><div><kbd>F5</kbd></div><div>Copy to the other pane</div></div>
-    <div class="row"><div><kbd>Shift+F5</kbd></div><div>Copy with last time's settings, no dialog</div></div>
+    <div class="row"><div><kbd>Shift+F5</kbd></div><div>Copy at once with the <code>mc.transfer</code> settings, no dialog. The code page is the one you last picked</div></div>
     <div class="row"><div><kbd>F6</kbd> <kbd>Shift+F6</kbd></div><div>Move to the other pane · rename</div></div>
     <div class="row"><div><kbd>F7</kbd></div><div>New member, folder or data set</div></div>
     <div class="row"><div><kbd>F8</kbd></div><div>Delete</div></div>
@@ -291,7 +291,7 @@ footer { color: var(--muted); font-size: 14px; border-top: 1px solid var(--line)
     <div class="row"><div><kbd>F10</kbd></div><div>Compare the two rows the cursors are on</div></div>
     <div class="group">Finding things</div>
     <div class="row"><div><kbd>Ctrl+S</kbd></div><div>Quick filter: type to narrow the list</div></div>
-    <div class="row"><div><kbd>Ctrl+F</kbd></div><div>Change what the pane shows, such as <code>MYUSER.*</code> on DS, or owner and job name on JES</div></div>
+    <div class="row"><div><kbd>Ctrl+F</kbd></div><div>Change what the pane shows: owner and job name on JES, hidden queues on MQ. On DS, type a filter on the command line instead, such as <code>cd MYUSER.*</code></div></div>
     <div class="row"><div><kbd>Alt+F7</kbd></div><div>Search below where you are, by name and by text inside the files</div></div>
     <div class="row"><div><kbd>Ctrl+L</kbd></div><div>The command line</div></div>
   </div>
@@ -379,14 +379,14 @@ footer { color: var(--muted); font-size: 14px; border-top: 1px solid var(--line)
     <div class="cfg"><pre><span class="c">// Your site's EBCDIC code page. The default is IBM-277 (Denmark/Norway);</span>
 <span class="c">// IBM-037 is US, IBM-1140 is US with the euro sign, IBM-1047 is Unix-style Latin-1.</span>
 <span class="k">"mc.transfer.codepage"</span>: "IBM-1140",
-<span class="c">// Start copies at once, without the dialog</span>
+<span class="c">// F5 copies at once, without the dialog (F6 still asks)</span>
 <span class="k">"mc.transfer.skipDialog"</span>: true,
 <span class="c">// More file types that always go across as binary</span>
 <span class="k">"mc.transfer.binaryExtensions"</span>: [".gz", ".zip", ".jar", ".pdf", ".png", ".xlsx", ".docx"],
 <span class="c">// A line longer than the data set's record length stops the copy</span>
 <span class="k">"mc.transfer.longLines"</span>: "abort"</pre><button class="copy" type="button">Copy</button></div>
     <ul>
-      <li>Rather than turning the dialog off, you can keep it and press <kbd>Shift+F5</kbd> whenever you want last time's settings without being asked.</li>
+      <li>Rather than turning the dialog off, you can keep it and press <kbd>Shift+F5</kbd> whenever you want to copy with these settings without being asked.</li>
       <li>To choose the record format, open the MVS data set list in the destination pane. Press <kbd>F5</kbd> or <kbd>F6</kbd> on the source file and select <strong>New data sets → Custom (sequential)</strong>. Enter the full destination name, then set RECFM, LRECL, block size and space, or enter a sequential model in <strong>Like existing</strong>. As in F7, put a fully qualified model name in apostrophes. The settings apply to new sequential data sets in this transfer only. Existing data sets and library members keep their own format.</li>
       <li>For example, set <strong>RECFM</strong> to <code>VB</code> and <strong>LRECL</strong> to <code>1028</code> for 1024 data bytes and a four-byte record descriptor word. For text, <strong>Long lines → Truncate</strong> discards the excess on each line. With <kbd>F6</kbd> the original file is deleted after a successful transfer, including when lines were truncated.</li>
       <li>With <strong>Automatic</strong> (the default), a local text file copied to a new data set gets a format based on its contents: a sequential FB 80 when every line fits in 80, and otherwise the allocation dialog opens with VB and a record length for the longest line, for you to accept or change. A file cannot be copied over a library (PDS); go into it and copy it in as a member.</li>

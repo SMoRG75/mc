@@ -184,8 +184,8 @@ Only the view changes: `F5` copies the bytes as they are on the queue, and
 `F5` copies messages out as files, byte for byte, and files onto an open
 queue as messages: text as `MQSTR` in UTF-8, bytes with no format, by the same
 mode and binary extensions as any other copy. Between two MQ panes a message
-keeps its format, CCSID, encoding, persistence, priority, expiry, CorrelId and
-reply-to, and gets a new MsgId, as every put does; the context (who put it,
+keeps its format, CCSID, encoding, persistence, priority, expiry, CorrelId,
+reply-to and place in a message group, and gets a new MsgId, as every put does; the context (who put it,
 when) is the user's own. Puts go one at a time, so several arrive in the order
 they were marked. `F6` moves: a copy, then the original got off. A dead letter
 copied or moved onto a queue goes on without its dead-letter header, in the
@@ -208,12 +208,13 @@ defines, deletes and empties no queues itself.
 (`usr.Color  string  red`, `usr.Count  i4  3`, `usr.Gone  null`). On save, mc
 looks for the original `MsgId` and `CorrelId` together. If the message has
 gone or another message has the same pair, mc refuses the save. Press
-`F2` to refresh the queue before choosing a message again.
+`F2` to refresh the queue before choosing a message again. A segment of a larger
+message cannot be edited: another length would leave the rest at the wrong offset.
 
 To save the properties, `Ctrl+S` takes the message off the queue and puts it
 back in one unit of work. If the put fails, the message stays where it was.
 It keeps its MsgId, CorrelId, body, priority,
-persistence, remaining expiry and report options, and goes to the back of the
+persistence, remaining expiry, report options and place in a message group, and goes to the back of the
 queue among messages of its priority; who put it and when become you and now.
 Only the folders whose properties changed are written anew, every property
 taken away takes the RFH2 with it, and a property on a message without any
@@ -358,9 +359,11 @@ src/
 ├─ extension.ts            Activation: registers providers, commands and file system
 ├─ commanderPanel.ts       The webview panel and all state (where each pane points)
 ├─ copybookPanel.ts        The Alt+F3 tab: records through a copybook
+├─ mqSupport.ts            Install MQ Support: npm, run for the user
 ├─ shared/
 │  ├─ protocol.ts          The message contract between host and webview — imported by both
-│  └─ copybookProtocol.ts  The same for the Alt+F3 tab
+│  ├─ copybookProtocol.ts  The same for the Alt+F3 tab
+│  └─ commandHistory.ts    The command line's history, which both of them keep
 ├─ core/
 │  ├─ provider.ts          The PaneProvider interface + registry
 │  ├─ cursorHistory.ts     Which row the cursor was on, per listing
@@ -378,6 +381,8 @@ src/
 │  ├─ editorBridge.ts      FileSystemProvider, so F3/F4 open in a real editor
 │  ├─ charset.ts           What a file's bytes stand for: UTF-8, UTF-16, Windows-1252, ISO 8859
 │  ├─ text.ts              Text/binary choice and LRECL fitting, whole or streamed
+│  ├─ askOnce.ts           A question asked until it is answered yes, such as the MQ warning
+│  ├─ serial.ts            One call at a time per key, in order
 │  ├─ settings.ts          Typed reading of the mc.* settings
 │  ├─ log.ts               The Output channel, filtered by mc.log.level
 │  ├─ trace.ts             Debug tracing of provider calls and their z/OSMF requests
@@ -386,7 +391,20 @@ src/
 │  ├─ localProvider.ts     Local disk
 │  ├─ dsProvider.ts        MVS: dataset filters, PDS members, allocation, submit
 │  ├─ ussProvider.ts       USS: paths, permissions, tagging
-│  └─ jesProvider.ts       JES: jobs as folders, spool DDs as files
+│  ├─ jesProvider.ts       JES: jobs as folders, spool DDs as files
+│  └─ mqProvider.ts        MQ: queues as folders, messages as files
+├─ mq/
+│  ├─ client.ts            MQI through ibmmq: connections, browse, put, replace, and what MQ errors mean
+│  ├─ queues.ts            Queues as the pane lists them, read out of PCF replies
+│  ├─ message.ts           A message as a row, and the page F3 opens
+│  ├─ headers.ts           The headers a body can start with: dead-letter, transmission, RFH2, IMS, CICS
+│  ├─ envelope.ts          How a message keeps its MQMD from one MQ pane to another
+│  ├─ properties.ts        Properties as text to edit, and back: F4 on a message
+│  ├─ pcf.ts               PCF commands and replies, as bytes
+│  ├─ pcfView.ts           PCF bodies as F3 shows them: events, statistics, command replies
+│  ├─ formatters.ts        JSON and XML bodies laid out for reading
+│  ├─ codepages.ts         What a CCSID means as characters
+│  └─ install.ts           Install MQ Support, apart from VS Code
 └─ zowe/
    ├─ sessions.ts          ProfileInfo → session or host, cached per profile name
    ├─ zosApi.ts            The z/OS calls the providers make, and a zosmf profile's way in
@@ -412,8 +430,8 @@ webview/
 
 ### The load-bearing idea
 
-`PaneProvider` is the whole extension. Local disk, datasets, USS and JES
-implement the same interface, so every key has exactly one implementation no
+`PaneProvider` is the whole extension. Local disk, datasets, USS, JES and
+MQ implement the same interface, so every key has exactly one implementation no
 matter which world the pane is showing — and F5 from LPAR1 to LPAR2 is not a
 special case, just `source.readTo()` streaming into `target.writeFrom()`.
 

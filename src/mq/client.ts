@@ -27,7 +27,7 @@ import { CredentialsRefused, UserFacingError } from '../core/errors';
 import { log } from '../core/log';
 import { Serializer } from '../core/serial';
 import type { Envelope } from './envelope';
-import type { BrowsedMessage, MessageDescriptor } from './message';
+import type { BrowsedMessage, MessageDescriptor, MessageGroup } from './message';
 import { decodeMessage, encodeCommand, isLast, NATIVE_ENCODING, PCF, type PcfMessage } from './pcf';
 import { QUEUE_ATTRS, queueFromPcf, type QueueInfo } from './queues';
 
@@ -619,6 +619,13 @@ export class MqConnection {
     }
     if (descriptor.msgId) md.MsgId = descriptor.msgId;
     if (descriptor.report) md.Report = descriptor.report;
+    if (descriptor.group) {
+      md.GroupId = descriptor.group.groupId;
+      md.MsgSeqNumber = descriptor.group.msgSeqNumber;
+      md.Offset = descriptor.group.offset;
+      md.MsgFlags = descriptor.group.msgFlags;
+      md.OriginalLength = descriptor.group.originalLength;
+    }
     return md;
   }
 
@@ -733,6 +740,8 @@ export interface PutDescriptor {
    */
   msgId?: Buffer;
   report?: number;
+  /** Kept by a copy as well: a program waiting for the whole group needs every message in it. */
+  group?: MessageGroup;
 }
 
 /**
@@ -800,6 +809,15 @@ function descriptor(md: Mq.MQMD): MessageDescriptor {
     backoutCount: md.BackoutCount ?? 0,
     feedback: Number(md.Feedback),
     report: Number(md.Report),
+    ...(Number(md.MsgFlags) ? {
+      group: {
+        groupId: Buffer.from(md.GroupId),
+        msgSeqNumber: Number(md.MsgSeqNumber),
+        offset: Number(md.Offset),
+        msgFlags: Number(md.MsgFlags),
+        originalLength: Number(md.OriginalLength),
+      },
+    } : {}),
   };
 }
 

@@ -30,6 +30,7 @@ class App {
     mode: 'auto', codepage: 'IBM-277', longLines: 'abort', onConflict: 'ask', destination: '*',
   };
   private codepages: string[] = [];
+  private skipDialog = false;
   private profiles: ProfileDto[] = [];
   private favourites: FavouriteDto[] = [];
   /** The last Alt+F7, which the next one opens with. For the session only. */
@@ -201,12 +202,14 @@ class App {
   private receive(message: HostMessage): void {
     switch (message.type) {
       case 'init':
-        this.defaults = message.defaults;
-        this.codepages = message.codepages;
+        this.setTransferSettings(message);
         this.profiles = message.profiles;
         for (const pane of ['left', 'right'] as PaneId[]) this.panes[pane].setProfiles(this.profiles);
         this.setFavourites(message.favourites);
         this.setCommandHistory(message.commandHistory);
+        break;
+      case 'transferSettings':
+        this.setTransferSettings(message);
         break;
       case 'commandHistory':
         this.setCommandHistory(message.lines);
@@ -263,6 +266,14 @@ class App {
         break;
       }
     }
+  }
+
+  private setTransferSettings(
+    { defaults, codepages, skipDialog }: { defaults: TransferOptions; codepages: string[]; skipDialog: boolean },
+  ): void {
+    this.defaults = defaults;
+    this.codepages = codepages;
+    this.skipDialog = skipDialog;
   }
 
   private renderTransfers(jobs: TransferJobDto[]): void {
@@ -397,7 +408,7 @@ class App {
         const target = this.panes[other].location;
         // A move always shows the dialog: it deletes, and the dialog is where
         // the user sees what and where to before it does.
-        const options = action === 'copyNoDialog'
+        const options = action === 'copyNoDialog' || (action === 'copy' && this.skipDialog)
           ? this.defaults
           : await transferDialog(
             this.defaults, this.codepages, pane.selection, target, action === 'move',
@@ -497,7 +508,7 @@ class App {
     const pane = this.panes[this.active];
     const spec = pane.filterSpec;
     if (!spec) {
-      return pane.setError('There is nothing to filter here — Ctrl+F works on a JES pane.');
+      return pane.setError('There is nothing to filter here — Ctrl+F works on a JES or MQ pane.');
     }
     const values = await filterDialog(spec);
     if (values) send({ type: 'setFilter', pane: this.active, values });

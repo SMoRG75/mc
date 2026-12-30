@@ -359,6 +359,12 @@ export interface PaneProvider {
   /** True when `name` already exists in `loc` — drives the conflict prompt. */
   exists(loc: PaneLocation, name: string): Promise<boolean>;
 
+  /**
+   * Every name in `loc`, where `exists` has to list them all to look for one:
+   * a copy of many files then asks once per folder rather than once per file.
+   */
+  names?(loc: PaneLocation): Promise<ReadonlySet<string>>;
+
   remove(loc: PaneLocation, entries: Entry[]): Promise<void>;
 
   /** F6 cleanup must fail if a new child arrived after the last listing. */

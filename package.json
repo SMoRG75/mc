@@ -397,7 +397,7 @@
         "mc.transfer.skipDialog": {
           "type": "boolean",
           "default": false,
-          "description": "Start transfers straight away using the defaults above. Shift+F5 always skips the dialog."
+          "description": "Let F5 copy straight away with the settings above, as Shift+F5 always does. F6 still shows the dialog, since a move deletes the original."
         },
         "mc.transfer.concurrency": {
           "type": "number",
@@ -542,7 +542,7 @@
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
     "package": "node esbuild.mjs --production",
-    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p webview/tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p webview/tsconfig.json && tsc --noEmit -p test/webview/tsconfig.json",
     "vsix": "node scripts/package-vsix.mjs",
     "test": "node scripts/run-tests.mjs",
     "test:host": "node scripts/run-host-tests.mjs",
@@ -555,11 +555,12 @@
     "@types/node": "^26.6.12",
     "@types/vscode": "1.138.0",
     "@vscode/vsce": "^4.1.1",
-    "@zowe/core-for-zowe-sdk": "^8.44.5",
-    "@zowe/imperative": "^8.44.5",
-    "@zowe/zos-files-for-zowe-sdk": "^8.44.5",
-    "@zowe/zos-jobs-for-zowe-sdk": "^8.44.5",
+    "@zowe/core-for-zowe-sdk": "^8.46.0",
+    "@zowe/imperative": "^8.46.0",
+    "@zowe/zos-files-for-zowe-sdk": "^8.46.0",
+    "@zowe/zos-jobs-for-zowe-sdk": "^8.46.0",
     "esbuild": "^0.28.2",
+    "happy-dom": "^21.0.4",
     "ibmmq": "^2.1.11",
     "typescript": "^7.1.2"
   },

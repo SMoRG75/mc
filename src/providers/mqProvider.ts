@@ -8,7 +8,9 @@ import { constantName, reasonName, type MqConnections, type PutDescriptor } from
 import { attachDescriptor, descriptorOf, envelopesOf, formatOfBytes, unwrap } from '../mq/envelope';
 import { NATIVE_ENCODING, PCF } from '../mq/pcf';
 import { parseProperties, renderProperties, rewriteProperties } from '../mq/properties';
-import { formatOf, hex, parse, preview, putTime, renderMessage, zoneNow, type BrowsedMessage } from '../mq/message';
+import {
+  formatOf, hex, parse, preview, putTime, renderMessage, SEGMENT_FLAGS, zoneNow, type BrowsedMessage,
+} from '../mq/message';
 import {
   browsable, inquiryName, isHidden, matches, queueTypeName, renderQueue, type QueueInfo,
 } from '../mq/queues';
@@ -127,7 +129,7 @@ export class MqProvider implements PaneProvider {
         ...rewritten.shape,
         persistence: md.persistence, priority: md.priority, expiry: md.expiry,
         msgId: md.msgId, correlId: md.correlId, replyToQ: md.replyToQ, replyToQMgr: md.replyToQMgr,
-        msgType: md.msgType, feedback: md.feedback, report: md.report,
+        msgType: md.msgType, feedback: md.feedback, report: md.report, group: md.group,
       };
       await this.connections.run(
         loc.profile, (c) => c.replace(ref.queue, md, rewritten.body, descriptor), signal, { retry: false },
@@ -345,7 +347,7 @@ export class MqProvider implements PaneProvider {
         format: md.format, ccsid: md.ccsid, encoding: md.encoding,
         persistence: md.persistence, priority: md.priority, expiry: md.expiry,
         correlId: md.correlId, replyToQ: md.replyToQ, replyToQMgr: md.replyToQMgr,
-        msgType: md.msgType, feedback: md.feedback,
+        msgType: md.msgType, feedback: md.feedback, group: md.group,
         ...(envelopes.length > 0 ? { envelopes } : {}),
       });
     } else {
@@ -503,6 +505,12 @@ function editable(entry: Entry): Extract<MqRef, { kind: 'message' }> {
     throw new UserFacingError(
       'Another message on this queue has the same MsgId and CorrelId, so MQ cannot be told which of the two to replace.',
       'Applications that set their own MsgId can do that. Copy the message out with F5 instead.',
+    );
+  }
+  if ((ref.message.md.group?.msgFlags ?? 0) & SEGMENT_FLAGS) {
+    throw new UserFacingError(
+      'This is one segment of a larger message, so its properties cannot be edited here.',
+      'Another length would leave the segments after it at the wrong offset, and the message could not be put together again.',
     );
   }
   return ref;

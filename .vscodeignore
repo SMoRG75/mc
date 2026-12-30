@@ -1,8 +1,10 @@
 .vscode/**
 .claude/**
 .codex/**
+.github/**
 AGENTS.md
 .gitignore
+.gitattributes
 src/**
 test/**
 webview/**

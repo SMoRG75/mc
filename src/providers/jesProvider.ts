@@ -10,6 +10,13 @@ import { UserFacingError } from '../core/errors';
 import { readable } from '../core/text';
 import { pacedDownload } from '../zowe/flow';
 
+/**
+ * As many jobs as z/OSMF returns when not told otherwise. It says nothing about
+ * having left any out, so a full answer is taken to be one that did. More than
+ * this comes from an RSE API without that limit, and is all of them.
+ */
+const MOST_JOBS = 1000;
+
 type JesRef =
   | { kind: 'job'; jobname: string; jobid: string; job: IJob }
   | { kind: 'spool'; jobname: string; jobid: string; spoolId: number; ddname: string };
@@ -74,6 +81,7 @@ export class JesProvider implements PaneProvider {
       });
       signal.throwIfAborted();
 
+      const full = jobs.length === MOST_JOBS;
       const entries: Entry<JesRef>[] = jobs.map((job) => ({
         ref: { kind: 'job', jobname: job.jobname, jobid: job.jobid, job },
         dto: {
@@ -95,8 +103,10 @@ export class JesProvider implements PaneProvider {
         title: `JES2 · owner=${owner} · prefix=${prefix}${parsed.status === 'all' ? '' : ` · ${parsed.status}`}`,
         columns: JOB_COLUMNS,
         entries,
-        status: `${jobs.length} job${jobs.length === 1 ? '' : 's'}`,
-        truncated: false,
+        status: full
+          ? `The first ${jobs.length} jobs, and there may be more: Ctrl+F narrows it down`
+          : `${jobs.length} job${jobs.length === 1 ? '' : 's'}`,
+        truncated: full,
         views: this.views(loc, { ...parsed, owner, prefix }, user),
         filter: filterDto({ ...parsed, owner, prefix }),
       };

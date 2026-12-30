@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import assert from 'node:assert/strict';
 import { describeMqError, MqConnection, mqProfile, type MqProfile } from '../src/mq/client';
 import { decodeCcsid } from '../src/mq/codepages';
@@ -10,7 +10,7 @@ import { decodeMessage, encodeCommand, PCF } from '../src/mq/pcf';
 import { inquiryName, matches, queueFromPcf, renderQueue } from '../src/mq/queues';
 import { MqProvider, parseLocation, toPath } from '../src/providers/mqProvider';
 import { CredentialsRefused, UserFacingError } from '../src/core/errors';
-import type { MqConnections } from '../src/mq/client';
+import type { MqConnections, PutDescriptor } from '../src/mq/client';
 
 /* ------------------------------------------------------------------ */
 /* PCF                                                                 */
@@ -386,4 +386,88 @@ test('saving properties checks for a second MQ match beyond the visible page', a
   second = 2033; // no other match
   assert.equal((await read()).body.length, 1);
   assert.deepEqual(calls, [1, 2, 1, 2]);
+});
+
+/** `ibmmq` as far as a browse, a put and a replace go, with one message on the queue. */
+function fakeMq(onQueue: Record<string, unknown>) {
+  const put: Record<string, unknown>[] = [];
+  const done = (...args: unknown[]) => (args.at(-1) as (err: null) => void)(null);
+  let reads = 0;
+  const mq = {
+    MQC: new Proxy({}, { get: () => 0 }),
+    MQOD: class {}, MQMD: class { MsgId = Buffer.alloc(24); }, MQGMO: class {}, MQPMO: class {},
+    Open: (_c: unknown, _od: unknown, _o: number, opened: (err: null, handle: object) => void) => opened(null, {}),
+    Close: done, Cmit: done, Back: done,
+    GetSync: (_h: unknown, got: object, _gmo: unknown, _b: Buffer, answer: (err: unknown, length: number) => void) => {
+      reads += 1;
+      Object.assign(got, onQueue);
+      answer(reads > 1 ? { mqrc: 2033 } : null, 1);
+    },
+    Put: (_h: unknown, sent: Record<string, unknown>, ...rest: unknown[]) => { put.push({ ...sent }); done(...rest); },
+    Put1: (_h: unknown, _od: unknown, sent: Record<string, unknown>, ...rest: unknown[]) => { put.push({ ...sent }); done(...rest); },
+  };
+  const connection: MqConnection = Object.assign(Object.create(MqConnection.prototype), { mq, info: { name: 'QM1' } });
+  return { connection, put };
+}
+
+const GROUP = {
+  GroupId: Buffer.alloc(24, 7), MsgSeqNumber: 2, Offset: 0,
+  MsgFlags: 0x8, // MQMF_MSG_IN_GROUP
+  OriginalLength: -1,
+};
+const ON_QUEUE = {
+  MsgId: Buffer.alloc(24, 1), CorrelId: Buffer.alloc(24), Format: 'MQSTR', Encoding: 546, CodedCharSetId: 1208,
+  Persistence: 1, Priority: 4, MsgType: 8, Expiry: -1, Feedback: 0, Report: 0,
+};
+const groupOf = (sent: Record<string, unknown>) =>
+  Object.fromEntries(Object.keys(GROUP).map((field) => [field, sent[field]]));
+
+test('a message keeps its place in its group when it is put back and when it is copied', async () => {
+  const signal = new AbortController().signal;
+  const { connection, put } = fakeMq({ ...ON_QUEUE, ...GROUP });
+  const { messages: [message] } = await connection.browse('Q', 10, 100, signal);
+  const shape = { format: 'MQSTR', ccsid: 1208, encoding: 546 };
+  await connection.put('Q', Buffer.from('x'), { ...shape, group: message!.md.group });
+  assert.deepEqual(groupOf(put[0]!), GROUP);
+
+  // The way there: F4's save, and a copy from one MQ pane to another.
+  const sent: PutDescriptor[] = [];
+  const connections = {
+    run: (_profile: string, use: (c: unknown) => unknown) => use({
+      info: { name: 'QM1' }, browse: async () => ({ messages: [message], more: false }),
+      read: async () => ({ md: message!.md, body: Buffer.from('x') }), inquireQueues: async () => [],
+      replace: async (_q: string, _o: unknown, _b: Buffer, descriptor: PutDescriptor) => { sent.push(descriptor); },
+      put: async (_q: string, _b: Buffer, descriptor: PutDescriptor) => { sent.push(descriptor); },
+    }),
+  } as unknown as MqConnections;
+  const provider = new MqProvider(connections, { pageSize: () => 10, binaryExtensions: () => [] });
+  const loc = { kind: 'mq' as const, profile: 'qm1', path: 'queue=DEV.QUEUE.1' };
+  const entry = (await provider.list(loc, signal)).entries[0]!;
+  await provider.editForm.write(loc, entry, 'usr.Color  string  red', signal);
+  const options = { mode: 'auto', codepage: 'IBM-277', longLines: 'wrap', onConflict: 'ask', destination: '*' } as const;
+  const pipe = new PassThrough();
+  await Promise.all([provider.readTo(loc, entry, options, pipe, signal), provider.writeFrom(loc, 'm', pipe, options, signal)]);
+  assert.deepEqual(sent.map((d) => d.group), [message!.md.group, message!.md.group]);
+});
+
+test('a message in no group is put without one, and a segment is not edited', async () => {
+  const signal = new AbortController().signal;
+  const { connection, put } = fakeMq({ ...ON_QUEUE, ...GROUP, GroupId: Buffer.alloc(24), MsgFlags: 0 });
+  const { messages: [message] } = await connection.browse('Q', 10, 100, signal);
+  assert.equal(message!.md.group, undefined);
+  await connection.put('Q', Buffer.from('x'), { format: 'MQSTR', ccsid: 1208, encoding: 546, group: undefined });
+  assert.equal(put[0]!.GroupId, undefined);
+
+  const segment = browsed(Buffer.from('x'), {
+    group: { groupId: Buffer.alloc(24, 7), msgSeqNumber: 1, offset: 100, msgFlags: 0x2, originalLength: -1 },
+  });
+  const connections = {
+    run: (_profile: string, use: (c: unknown) => unknown) => use({
+      browse: async () => ({ messages: [segment], more: false }), info: { name: 'QM1' },
+    }),
+  } as unknown as MqConnections;
+  const provider = new MqProvider(connections, { pageSize: () => 10, binaryExtensions: () => [] });
+  const loc = { kind: 'mq' as const, profile: 'qm1', path: 'queue=DEV.QUEUE.1' };
+  const [entry] = (await provider.list(loc, signal)).entries;
+  assert.throws(() => provider.editForm.name(loc, entry!), /one segment of a larger message/);
 });

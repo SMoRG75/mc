@@ -296,10 +296,14 @@ export type HostMessage =
     defaults: TransferOptions;
     /** What the codepage picker in the F5 dialog offers. */
     codepages: string[];
+    /** `mc.transfer.skipDialog`: F5 copies with `defaults` and asks nothing. */
+    skipDialog: boolean;
     favourites: FavouriteDto[];
     /** The command line's history, oldest first. */
     commandHistory: string[];
   }
+  /** One of the `mc.transfer.*` settings changed. */
+  | { type: 'transferSettings'; defaults: TransferOptions; codepages: string[]; skipDialog: boolean }
   /** The command line's history changed: a command, `history clear`, or its size setting. */
   | { type: 'commandHistory'; lines: string[] }
   /** `history` on the command line: list the commands kept, to pick one. */

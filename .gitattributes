@@ -1,3 +1,6 @@
+# CRLF in the working tree on every machine, LF in the repository. Git tells
+# text from binary itself.
+* text=auto eol=crlf
 # Run inside WSL/Linux, where a carriage return breaks them.
 *.sh   text eol=lf
 *.mqsc text eol=lf

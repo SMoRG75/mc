@@ -90,6 +90,8 @@ export function unwrap(
         ...put,
         persistence: o.persistence, priority: o.priority, expiry: o.expiry, correlId: o.correlId,
         replyToQ: o.replyToQ, replyToQMgr: o.replyToQMgr, msgType: o.msgType, feedback: o.feedback,
+        // The outer message's, which is not the one going on.
+        group: undefined,
       };
     }
     envelopes = envelopes.slice(1);

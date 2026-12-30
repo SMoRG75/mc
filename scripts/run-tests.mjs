@@ -12,7 +12,9 @@ import * as esbuild from 'esbuild';
 
 const OUT = 'out/test';
 
-const tests = readdirSync('test').filter((name) => name.endsWith('.test.ts'));
+// The webview's tests are apart because they are typed with the DOM, as it is.
+const tests = ['', 'webview/'].flatMap((dir) => readdirSync(`test/${dir}`)
+  .filter((name) => name.endsWith('.test.ts')).map((name) => dir + name));
 if (tests.length === 0) {
   console.error('No test files in test/.');
   process.exit(1);
@@ -21,6 +23,7 @@ if (tests.length === 0) {
 await esbuild.build({
   entryPoints: tests.map((name) => `test/${name}`),
   outdir: OUT,
+  outbase: 'test',
   outExtension: { '.js': '.cjs' },
   bundle: true,
   platform: 'node',
@@ -35,7 +38,7 @@ await esbuild.build({
   // loudly rather than pull the host API into the bundle. ibmmq is native and
   // looks for the MQ client as it loads: only its constants are read, from
   // node_modules, never the module itself.
-  external: ['@zowe/secrets-for-zowe-sdk', 'ibmmq'],
+  external: ['@zowe/secrets-for-zowe-sdk', 'ibmmq', 'happy-dom'],
 });
 
 const run = spawnSync(

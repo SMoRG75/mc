@@ -93,6 +93,8 @@ class Planner {
   private decided?: 'overwrite' | 'skip';
   /** Per target folder: the names this copy has already put there, by key. */
   private readonly claimed = new Map<string, Map<string, string>>();
+  /** Per target folder: what was in it when the first file was looked up, or why that cannot be told. */
+  private readonly listed = new Map<string, Promise<ReadonlySet<string>>>();
   private readonly sameWorld: boolean;
 
   constructor(private readonly request: CopyRequest) {
@@ -145,7 +147,7 @@ class Planner {
     const shaping = !options.allocate && Boolean(target.newFile && source.measure) && options.mode !== 'binary';
     // Nothing needs asking about in a folder this copy has just made.
     const there = merging && (options.onConflict !== 'overwrite' || shaping)
-      && await target.exists(targetLoc, name);
+      && await this.exists(targetLoc, name);
     if (there && options.onConflict !== 'overwrite') {
       if (options.onConflict === 'skip') return;
       if (await this.decide(name, targetLoc, many) === 'skip') return;
@@ -240,6 +242,15 @@ class Planner {
     }
     names.set(key, entry.dto.name);
     return true;
+  }
+
+  private async exists(loc: PaneLocation, name: string): Promise<boolean> {
+    const { target } = this.request;
+    if (!target.names) return target.exists(loc, name);
+    const where = locationKey(loc);
+    const names = this.listed.get(where) ?? target.names(loc);
+    this.listed.set(where, names);
+    return (await names).has(name);
   }
 
   private key(loc: PaneLocation, name: string): string {
