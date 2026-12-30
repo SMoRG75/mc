@@ -5,11 +5,12 @@ Use two panes to work with local files, MVS data sets, USS directories, JES
 job output and IBM MQ messages. For z/OS, mc uses your existing
 [Zowe](https://www.zowe.org/) profiles, certificates and credentials.
 
-**[Version 1.5.3](https://github.com/SMoRG75/mc/releases/tag/v1.5.3)** is about
-not losing data: `Ctrl+S` keeps a USS file's code set and asks before it
-overwrites somebody else's changes, `F5` and `F6` read Windows-1252 and UTF-16
-files, and MQ messages keep their place in a group. See the
-[changelog](CHANGELOG.md) for all of it.
+**[Version 1.5.4](https://github.com/SMoRG75/mc/releases/tag/v1.5.4)** keeps a
+copy that cannot read its source from emptying the file it was to replace. Like
+1.5.3, it is about not losing data: `Ctrl+S` keeps a USS file's code set and
+asks before it overwrites somebody else's changes, `F5` and `F6` read
+Windows-1252 and UTF-16 files, and MQ messages keep their place in a group. See
+the [changelog](CHANGELOG.md) for all of it.
 
 ## Getting started
 
@@ -46,7 +47,7 @@ was drawn, so it differs from what was built in places.
 
 ## Building from source
 
-To build [v1.5.3](https://github.com/SMoRG75/mc/releases/tag/v1.5.3), extract
+To build [v1.5.4](https://github.com/SMoRG75/mc/releases/tag/v1.5.4), extract
 the source archive and open its root directory. Use Node.js 22, as CI does.
 Set `MQIJS_NOREDIST=true` before installing dependencies to skip the IBM MQ
 client download. In PowerShell, use `$env:MQIJS_NOREDIST = 'true'`.
@@ -55,7 +56,7 @@ client download. In PowerShell, use `$env:MQIJS_NOREDIST = 'true'`.
 export MQIJS_NOREDIST=true
 npm ci
 npm run vsix
-code --install-extension mainframe-commander-1.5.3.vsix
+code --install-extension mainframe-commander-1.5.4.vsix
 ```
 
 The maintainer publishes the VSIX manually to the Visual Studio Marketplace.
