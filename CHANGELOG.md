@@ -61,8 +61,9 @@
 ### Dependencies
 
 - The Zowe SDK is updated to 8.46.
-- `sanitize-html`, `domutils` and `parse5` are updated to versions without
-  known vulnerabilities. The first two come with the Zowe SDK.
+- `sanitize-html`, `domutils`, `js-yaml`, `minimatch` and `parse5` are updated
+  to versions without known vulnerabilities. All but `parse5` come with the
+  Zowe SDK.
 
 ## 1.5.2 — 2026-12-17
 
