@@ -5,10 +5,11 @@ Use two panes to work with local files, MVS data sets, USS directories, JES
 job output and IBM MQ messages. For z/OS, mc uses your existing
 [Zowe](https://www.zowe.org/) profiles, certificates and credentials.
 
-**[Version 1.5.2](https://github.com/SMoRG75/mc/releases/tag/v1.5.2)** lets you
-choose the record format, length and space for a new sequential MVS data set
-directly in the F5 and F6 dialogs. Select **New data sets → Custom (sequential)**
-or leave **Automatic** selected. See the [changelog](CHANGELOG.md) for fixes.
+**[Version 1.5.3](https://github.com/SMoRG75/mc/releases/tag/v1.5.3)** is about
+not losing data: `Ctrl+S` keeps a USS file's code set and asks before it
+overwrites somebody else's changes, `F5` and `F6` read Windows-1252 and UTF-16
+files, and MQ messages keep their place in a group. See the
+[changelog](CHANGELOG.md) for all of it.
 
 ## Getting started
 
@@ -45,7 +46,7 @@ was drawn, so it differs from what was built in places.
 
 ## Building from source
 
-To build [v1.5.2](https://github.com/SMoRG75/mc/releases/tag/v1.5.2), extract
+To build [v1.5.3](https://github.com/SMoRG75/mc/releases/tag/v1.5.3), extract
 the source archive and open its root directory. Use Node.js 22, as CI does.
 Set `MQIJS_NOREDIST=true` before installing dependencies to skip the IBM MQ
 client download. In PowerShell, use `$env:MQIJS_NOREDIST = 'true'`.
@@ -54,7 +55,7 @@ client download. In PowerShell, use `$env:MQIJS_NOREDIST = 'true'`.
 export MQIJS_NOREDIST=true
 npm ci
 npm run vsix
-code --install-extension mainframe-commander-1.5.2.vsix
+code --install-extension mainframe-commander-1.5.3.vsix
 ```
 
 The maintainer publishes the VSIX manually to the Visual Studio Marketplace.
@@ -78,7 +79,8 @@ directory named by `MC_HOST_USS_DIR` — only names starting with `MCT` or `mct`
 all removed again at the end, and never the data set or directory itself — and
 reads JES without changing anything. Either of the two may be left out, and its
 tests are skipped. `MC_HOST_VB_PDS` names a library with variable-length records
-for the test of Alt+F3's record mode, which is skipped without it.
+for the test of Alt+F3's record mode, which is skipped without it and on an
+`rse` profile, since only z/OSMF has that mode.
 `MC_HOST_DEBUG=1` shows every request.
 
 ```bash
@@ -185,7 +187,8 @@ Only the view changes: `F5` copies the bytes as they are on the queue, and
 queue as messages: text as `MQSTR` in UTF-8, bytes with no format, by the same
 mode and binary extensions as any other copy. Between two MQ panes a message
 keeps its format, CCSID, encoding, persistence, priority, expiry, CorrelId,
-reply-to and place in a message group, and gets a new MsgId, as every put does; the context (who put it,
+reply-to and place in a message group, and gets a new MsgId, as every put
+does; the context (who put it,
 when) is the user's own. Puts go one at a time, so several arrive in the order
 they were marked. `F6` moves: a copy, then the original got off. A dead letter
 copied or moved onto a queue goes on without its dead-letter header, in the
@@ -214,8 +217,9 @@ message cannot be edited: another length would leave the rest at the wrong offse
 To save the properties, `Ctrl+S` takes the message off the queue and puts it
 back in one unit of work. If the put fails, the message stays where it was.
 It keeps its MsgId, CorrelId, body, priority,
-persistence, remaining expiry, report options and place in a message group, and goes to the back of the
-queue among messages of its priority; who put it and when become you and now.
+persistence, remaining expiry, report options and place in a message group,
+and goes to the back of the queue among messages of its priority; who put it
+and when become you and now.
 Only the folders whose properties changed are written anew, every property
 taken away takes the RFH2 with it, and a property on a message without any
 gives it one — in front of an IMS or CICS bridge header, never between it and
@@ -613,7 +617,7 @@ special case, just `source.readTo()` streaming into `target.writeFrom()`.
 ## Status
 
 [GitHub Actions](https://github.com/SMoRG75/mc/actions/workflows/ci.yml)
-runs the test suite on Linux and Windows. The 1.5.2 transfer regression tests
+runs the test suite on Linux and Windows. The transfer regression tests
 use local files and a simulated z/OSMF service to check record lengths,
 catalog name matches and what happens to the source file after a move.
 
@@ -628,7 +632,8 @@ from IBM's swagger for RSE API 1.1.4, and have since been tried on a real
 mainframe, where they work too.
 
 The MQ world, new in 1.5, is tested against IBM MQ Advanced for Developers in WSL
-(`scripts/mq/setup-wsl.sh`) with its own `npm run test:host` tests, and has
+(`scripts/mq/setup-wsl.sh`) with its own `npm run test:host` tests, message
+groups and segments included, and has
 not yet been used against a queue manager on z/OS, nor with real IMS or CICS
 bridge traffic; it says as much the first time a pane opens on it.
 

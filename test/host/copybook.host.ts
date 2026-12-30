@@ -87,7 +87,11 @@ test('records written in binary come back through a copybook as they went in', a
   ]);
 });
 
-testVb('variable-length records come back one by one, each as long as it was written', async () => {
+testVb('variable-length records come back one by one, each as long as it was written', async (t) => {
+  if ((await sessions.host('ds', PROFILE)).type !== 'zosmf') {
+    t.skip('only z/OSMF has a record mode that hands records over one by one');
+    return;
+  }
   // Written as text, which every z/OSMF turns into one record a line; read in
   // record mode, which hands each one back with its length.
   const lines = ['H20261206', 'D000042JENSEN', 'D000043HANSEN & SON', 'T2'];

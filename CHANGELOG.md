@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.5.3 — 2026-12-30
+
+[Release notes](https://github.com/SMoRG75/mc/releases/tag/v1.5.3) ·
+[Changes since 1.5.2](https://github.com/SMoRG75/mc/compare/v1.5.2...v1.5.3)
 
 ### Editors
 
@@ -58,7 +61,6 @@
 ### Dependencies
 
 - The Zowe SDK is updated to 8.46.
-
 - `sanitize-html`, `domutils` and `parse5` are updated to versions without
   known vulnerabilities. The first two come with the Zowe SDK.
 

@@ -660,3 +660,112 @@ test('a command server\'s PCF replies show what they say: in the Data column, an
 
   await mq.remove(at, entries);
 });
+
+/** What an application gets when it asks for a group, or a segmented message, only once all of it is there. */
+async function whole(groupId: Buffer, options: (MQC: typeof Mq.MQC) => number): Promise<string[]> {
+  const bodies: string[] = [];
+  await withQueue(mqi().MQC.MQOO_BROWSE, (mod, q) => {
+    const { MQC } = mod;
+    for (let first = true; ; first = false) {
+      const md = new mod.MQMD();
+      md.GroupId = groupId;
+      const gmo = new mod.MQGMO();
+      gmo.Options = MQC.MQGMO_NO_WAIT | options(MQC) | (first ? MQC.MQGMO_BROWSE_FIRST : MQC.MQGMO_BROWSE_NEXT);
+      gmo.MatchOptions = MQC.MQMO_MATCH_GROUP_ID;
+      const buffer = Buffer.alloc(1024);
+      let rc = 0;
+      mod.GetSync(q, md, gmo, buffer, (err, length) => {
+        rc = err ? err.mqrc : 0;
+        if (!err) bodies.push(buffer.toString('utf8', 0, length));
+      });
+      if (rc !== 0) {
+        assert.equal(rc, MQC.MQRC_NO_MSG_AVAILABLE, `MQRC ${rc}`);
+        return;
+      }
+    }
+  });
+  return bodies;
+}
+
+/** Puts `parts` as one application would: the MQMD's group fields are set by `each`. */
+async function putParts(
+  groupId: Buffer, parts: string[], each: (md: Mq.MQMD, index: number, MQC: typeof Mq.MQC) => void,
+): Promise<void> {
+  await withQueue(mqi().MQC.MQOO_OUTPUT, (mod, q) => {
+    parts.forEach((part, index) => {
+      const md = new mod.MQMD();
+      md.CorrelId = correlId;
+      md.GroupId = groupId;
+      md.Format = mod.MQC.MQFMT_STRING;
+      md.CodedCharSetId = 1208;
+      each(md, index, mod.MQC);
+      const pmo = new mod.MQPMO();
+      pmo.Options = mod.MQC.MQPMO_NO_SYNCPOINT;
+      mod.PutSync(q, md, pmo, part);
+    });
+  });
+}
+
+/** The messages of `groupId` as the pane lists them. */
+async function inGroup(groupId: Buffer): Promise<{ at: PaneLocation; entries: Entry[] }> {
+  const { at, entries } = await ours();
+  return {
+    at, entries: entries.filter((e) => (e.ref as { message: { md: { group?: { groupId: Buffer } } } })
+      .message.md.group?.groupId.equals(groupId)),
+  };
+}
+
+/** F6 onto the same queue, as the transfer queue does it: copied, and then the original deleted. */
+async function move(at: PaneLocation, entry: Entry): Promise<void> {
+  const pipe = new PassThrough();
+  await Promise.all([
+    mq.readTo(at, entry, options(), pipe, signal()),
+    mq.writeFrom(at, 'moved', pipe, options({ mode: 'auto' }), signal()),
+  ]);
+  await mq.remove(at, [entry]);
+}
+
+test('a group is still whole to an application after F4 on one of its messages and F6 of them all', async () => {
+  const groupId = randomBytes(24);
+  const parts = ['group one', 'group two', 'group three'];
+  await putParts(groupId, parts, (md, index, MQC) => {
+    md.MsgSeqNumber = index + 1;
+    md.MsgFlags = index === parts.length - 1 ? MQC.MQMF_LAST_MSG_IN_GROUP : MQC.MQMF_MSG_IN_GROUP;
+  });
+  const logical = (MQC: typeof Mq.MQC): number =>
+    MQC.MQGMO_LOGICAL_ORDER | MQC.MQGMO_ALL_MSGS_AVAILABLE | MQC.MQGMO_NO_PROPERTIES;
+  assert.deepEqual(await whole(groupId, logical), parts, 'as it was put');
+
+  for (const index of [1, 2]) {
+    const { at, entries } = await inGroup(groupId);
+    assert.equal(entries.length, 3);
+    const entry = entries.find((e) => (e.dto.cells.data ?? '').includes(parts[index]!))!;
+    const text = await mq.editForm.read(at, entry, signal());
+    await mq.editForm.write(at, entry, `${text}\nusr.Color  string  red\n`, signal());
+  }
+  assert.deepEqual(await whole(groupId, logical), parts, 'after F4');
+
+  const { at, entries } = await inGroup(groupId);
+  assert.equal(entries.length, 3);
+  for (const entry of entries) await move(at, entry);
+  assert.deepEqual(await whole(groupId, logical), parts, 'after F6');
+});
+
+test('a segmented message is still whole after F6, and F4 leaves a segment alone', async () => {
+  const groupId = randomBytes(24);
+  const parts = ['the first segment, ', 'and the second'];
+  await putParts(groupId, parts, (md, index, MQC) => {
+    md.Offset = index === 0 ? 0 : parts[0]!.length;
+    md.MsgFlags = index === 0 ? MQC.MQMF_SEGMENT : MQC.MQMF_LAST_SEGMENT;
+  });
+  const complete = (MQC: typeof Mq.MQC): number => MQC.MQGMO_COMPLETE_MSG;
+  assert.deepEqual(await whole(groupId, complete), [parts.join('')], 'as it was put');
+
+  const { at, entries } = await inGroup(groupId);
+  assert.equal(entries.length, 2);
+  for (const entry of entries) {
+    assert.throws(() => mq.editForm.name(at, entry), /one segment of a larger message/);
+    await move(at, entry);
+  }
+  assert.deepEqual(await whole(groupId, complete), [parts.join('')], 'after F6');
+});
