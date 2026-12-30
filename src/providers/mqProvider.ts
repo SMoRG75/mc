@@ -2,6 +2,7 @@ import type { Readable, Writable } from 'node:stream';
 import type { Capabilities, ColumnDef, FilterDto, PaneLocation, TransferOptions } from '../shared/protocol';
 import type { EditForm, Entry, Listing, ListOptions, PaneProvider, SourceItem } from '../core/provider';
 import { UserFacingError } from '../core/errors';
+import { textOf } from '../core/charset';
 import { resolveMode } from '../core/text';
 import { constantName, reasonName, type MqConnections, type PutDescriptor } from '../mq/client';
 import { attachDescriptor, descriptorOf, envelopesOf, formatOfBytes, unwrap } from '../mq/envelope';
@@ -398,9 +399,12 @@ export class MqProvider implements PaneProvider {
         'Open the queue with Enter first. A whole queue copied here goes into the queue of the same name.',
       );
     }
-    const data = await collect(source, signal);
+    const received = await collect(source, signal);
     const binary = resolveMode(options, name, this.settings.binaryExtensions()) === 'binary';
-    const from = descriptorOf(source) ?? (binary
+    const described = descriptorOf(source);
+    // A file put as text is said to be UTF-8, so that is what it has to be.
+    const data = binary || described ? received : Buffer.from(textOf(received), 'utf8');
+    const from = described ?? (binary
       ? formatOfBytes(data) ?? { format: '', ccsid: UTF8, encoding: NATIVE_ENCODING }
       : { format: 'MQSTR', ccsid: UTF8, encoding: NATIVE_ENCODING });
     const target = await this.queueInfo(loc.profile, queue, signal);

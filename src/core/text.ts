@@ -1,7 +1,9 @@
 import { Transform, type TransformCallback } from 'node:stream';
-import { StringDecoder } from 'node:string_decoder';
+import { isUtf8 } from 'node:buffer';
 import type { TransferOptions } from '../shared/protocol';
+import { TextReader } from './charset';
 import { UserFacingError } from './errors';
+import type { TextShape } from './provider';
 
 /**
  * Decides text vs binary for `mode: 'auto'`. Getting this wrong is the classic
@@ -43,9 +45,19 @@ export function readable(text: string): string {
  * browse does. An edit cannot: Ctrl+S would write the dots back in their
  * place, so it is refused with the two keys that do work. A file on the binary
  * list is binary by the user's own word and goes through untouched either way.
+ *
+ * The same goes for bytes that are not UTF-8, such as a file wrongly tagged as
+ * it: VS Code puts U+FFFD where it cannot read one, and would save that.
  */
 export function forEditor(content: Buffer, name: string, mode: 'view' | 'edit', binary: boolean): Buffer {
-  if (binary || !content.includes(0)) return content;
+  if (binary) return content;
+  if (mode === 'edit' && !isUtf8(content)) {
+    throw new UserFacingError(
+      `${name} has bytes that are not UTF-8, and saving it from here would replace them — `
+      + 'F3 shows it, Shift+F3 its raw bytes, and F5 as Binary copies it unchanged.',
+    );
+  }
+  if (!content.includes(0)) return content;
   if (mode === 'view') return Buffer.from(readable(content.toString('utf8')), 'utf8');
   // One sentence with the way out in it: VS Code shows a file system error's
   // message and nothing else.
@@ -73,14 +85,15 @@ export function fitToRecordLength(
 
 /**
  * `fitToRecordLength` for a stream: text in, one newline-terminated record per
- * line out, without ever holding more than a record of it.
+ * line out, without ever holding more than a record of it. The bytes can be in
+ * any of the encodings `TextReader` tells apart.
  *
  * Nothing reaches the output past a line that `abort` refuses — but everything
  * before it already has, so a caller that must not write half a dataset has to
  * let this run to the end before sending anything on.
  */
 export class RecordFitter extends Transform {
-  private readonly decoder = new StringDecoder('utf8');
+  private readonly reader = new TextReader();
   private readonly fit: RecordFit;
 
   constructor(lrecl: number, longLines: TransferOptions['longLines']) {
@@ -90,7 +103,7 @@ export class RecordFitter extends Transform {
 
   override _transform(chunk: Buffer, _encoding: BufferEncoding, done: TransformCallback): void {
     try {
-      const out = this.fit.feed(this.decoder.write(chunk));
+      const out = this.fit.feed(this.reader.write(chunk));
       done(null, out || undefined);
     } catch (err) {
       done(err as Error);
@@ -99,7 +112,7 @@ export class RecordFitter extends Transform {
 
   override _flush(done: TransformCallback): void {
     try {
-      const out = this.fit.feed(this.decoder.end()) + this.fit.end();
+      const out = this.fit.feed(this.reader.end()) + this.fit.end();
       done(null, out || undefined);
     } catch (err) {
       done(err as Error);
@@ -193,20 +206,25 @@ class RecordFit {
  * them — the same breaks, the same characters — so a data set shaped by this
  * takes the file without a line to wrap. Undefined for something with a NUL
  * in it, which is not text whatever its name says.
+ *
+ * Read to the end either way, because it is also where a file whose characters
+ * cannot be converted is caught, before any of it has been sent.
  */
 export async function measureText(
   source: AsyncIterable<Buffer>, signal?: AbortSignal,
-): Promise<{ longest: number; lines: number; bytes: number } | undefined> {
-  const decoder = new StringDecoder('utf8');
+): Promise<TextShape | undefined> {
+  const reader = new TextReader();
+  let text = true;
   let longest = 0;
   let lines = 0;
   let bytes = 0;
   let current = 0;
   let open = false;
   let afterCr = false;
-  const take = (text: string): void => {
-    for (let i = 0; i < text.length; i += 1) {
-      const c = text.charCodeAt(i);
+  const take = (piece: string): void => {
+    for (let i = 0; i < piece.length; i += 1) {
+      const c = piece.charCodeAt(i);
+      if (c === 0) text = false;
       if (c === 0x0a && afterCr) {
         afterCr = false;
         continue;
@@ -225,14 +243,27 @@ export async function measureText(
   };
   for await (const chunk of source) {
     signal?.throwIfAborted();
-    if (chunk.includes(0)) return undefined;
     bytes += chunk.length;
-    take(decoder.write(chunk));
+    take(reader.write(chunk));
   }
-  take(decoder.end());
+  take(reader.end());
+  if (!text) return undefined;
   if (open) {
     longest = Math.max(longest, current);
     lines += 1;
   }
-  return { longest, lines, bytes };
+  return { longest, lines, bytes, ...(reader.assumedAnsi ? { assumedAnsi: true } : {}) };
+}
+
+/** Reads `source` to the end, throwing if its characters cannot be converted. */
+export async function checkText(
+  source: AsyncIterable<Buffer>, signal?: AbortSignal,
+): Promise<Pick<TextShape, 'assumedAnsi'>> {
+  const reader = new TextReader();
+  for await (const chunk of source) {
+    signal?.throwIfAborted();
+    reader.write(chunk);
+  }
+  reader.end();
+  return { assumedAnsi: reader.assumedAnsi };
 }

@@ -944,18 +944,22 @@ export class CommanderPanel {
   }
 
   private async remove(pane: PaneId, entryIds: string[]): Promise<void> {
+    // Settled before asking: a submit in the other pane can move this one while
+    // the question is up, and the answer is about what the question showed.
+    const provider = this.provider(pane);
+    const { location } = this.panes[pane];
     const entries = entryIds.map((id) => this.entry(pane, id));
     if (settings.confirmDelete()) {
       const what = entries.length === 1
         ? entries[0]!.dto.name
         : `${entries.length} items`;
       const answer = await vscode.window.showWarningMessage(
-        `Delete ${what} in ${this.provider(pane).label(this.panes[pane].location)}?`,
+        `Delete ${what} in ${provider.label(location)}?`,
         { modal: true, detail: 'This cannot be undone.' }, 'Delete',
       );
       if (answer !== 'Delete') return;
     }
-    await this.provider(pane).remove(this.panes[pane].location, entries);
+    await provider.remove(location, entries);
     await this.refresh(pane);
   }
 

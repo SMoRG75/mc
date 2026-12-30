@@ -1,13 +1,30 @@
-import type { Readable, Writable } from 'node:stream';
+import { pipeline, type Readable, type Writable } from 'node:stream';
 import type { Capabilities, ColumnDef, PaneLocation, TransferOptions } from '../shared/protocol';
-import type { Destination, Entry, Listing, ListOptions, PaneProvider, SourceItem } from '../core/provider';
+import type {
+  Destination, Entry, FileVersion, Listing, ListOptions, OpenedFile, PaneProvider, SourceItem,
+} from '../core/provider';
 import type { SessionManager } from '../zowe/sessions';
 import type { ZosHost } from '../zowe/zosApi';
 import { pacedDownload, pacedUpload } from '../zowe/flow';
-import { UserFacingError } from '../core/errors';
+import { openVersion, saveVersion } from '../zowe/version';
+import { byteCodec, textOf, Utf8Stream } from '../core/charset';
+import { describeError, UserFacingError } from '../core/errors';
+import { log } from '../core/log';
 import { resolveMode } from '../core/text';
 
 interface UssRef { path: string; isDirectory: boolean }
+
+/** How a file's text is stored, which is also how it has to be written back. */
+interface Stored {
+  /** The bytes go across as they are, rather than being converted by the host. */
+  binary?: boolean;
+  /** The code set the host converts from and to — or, beside `binary`, only tags the file with. */
+  encoding?: string;
+  /** Set when the bytes are in an ASCII code set other than UTF-8, which is converted here. */
+  convert?: boolean;
+  /** Why it can be looked at but not written back. */
+  readOnly?: string;
+}
 
 const COLUMNS: ColumnDef[] = [
   { id: 'name', title: 'Name', width: 40 },
@@ -114,10 +131,32 @@ export class UssProvider implements PaneProvider {
     return { name: basename(ref.path), size: entry.dto.size, text: false };
   }
 
-  async read(loc: PaneLocation, entry: Entry, transfer: TransferOptions): Promise<Buffer> {
+  async read(
+    loc: PaneLocation, entry: Entry, transfer: TransferOptions, signal: AbortSignal,
+  ): Promise<Buffer> {
+    const ref = entry.ref as UssRef;
+    if (!this.isBinary(basename(ref.path), transfer)) return (await this.open(loc, entry, transfer, signal)).content;
+    const { session, api } = await this.sessions.host(this.kind, loc.profile);
+    return api.Get.USSFile(session, ref.path, { binary: true });
+  }
+
+  /**
+   * An editor takes the content for UTF-8, so what the host leaves as it is —
+   * a file tagged ISO8859-1 — is converted here, and back again by `save`.
+   */
+  async open(
+    loc: PaneLocation, entry: Entry, transfer: TransferOptions, signal: AbortSignal,
+  ): Promise<OpenedFile> {
     const host = await this.sessions.host(this.kind, loc.profile);
     const ref = entry.ref as UssRef;
-    return host.api.Get.USSFile(host.session, ref.path, await this.readOptions(host, ref.path, transfer));
+    const stored = await this.stored(host, ref.path, transfer);
+    const { content, etag } = await openVersion(signal, (stream) =>
+      host.api.Download.ussFile(host.session, ref.path, { ...hostOptions(stored), stream, returnEtag: true }));
+    const text = stored.convert ? byteCodec(stored.encoding!)!.decode(content) : undefined;
+    return {
+      content: text === undefined ? content : Buffer.from(text, 'utf8'),
+      version: { etag, stored },
+    };
   }
 
   async readTo(
@@ -126,8 +165,14 @@ export class UssProvider implements PaneProvider {
     const host = await this.sessions.host(this.kind, loc.profile);
     const { session, api } = host;
     const ref = entry.ref as UssRef;
-    const options = await this.readOptions(host, ref.path, transfer);
+    const options = this.isBinary(basename(ref.path), transfer)
+      ? { binary: true }
+      : hostOptions(await this.stored(host, ref.path, transfer));
     await pacedDownload(sink, signal, (stream) => api.Download.ussFile(session, ref.path, { ...options, stream }));
+  }
+
+  private isBinary(name: string, transfer: TransferOptions): boolean {
+    return resolveMode(transfer, name, this.settings.binaryExtensions()) === 'binary';
   }
 
   /**
@@ -138,17 +183,50 @@ export class UssProvider implements PaneProvider {
    * read as something, and the configured codepage is a far better guess than
    * the service default.
    */
-  private async readOptions(
-    { session, api }: ZosHost, path: string, transfer: TransferOptions,
-  ): Promise<{ binary?: boolean; encoding?: string }> {
-    if (resolveMode(transfer, basename(path), this.settings.binaryExtensions()) === 'binary') {
-      return { binary: true };
+  private async stored(host: ZosHost, path: string, transfer: TransferOptions): Promise<Stored> {
+    let tag: string | undefined;
+    let unknown = false;
+    try {
+      tag = await this.sessions.fileService(host.session, () => host.fileTag(path));
+    } catch (err) {
+      log.debug(`${path}: its tag could not be read: ${describeError(err).message}`);
+      unknown = true;
     }
-    const options: { binary?: boolean; encoding?: string } = { encoding: transfer.codepage };
-    await this.sessions.fileService(session, () =>
-      api.Utilities.applyTaggedEncoding(session, path, options)).catch(() => undefined);
-    if (options.binary) delete options.encoding;
-    return options;
+    if (this.isBinary(basename(path), transfer)) {
+      return tag && tag !== 'binary' ? { binary: true, encoding: tag } : { binary: true };
+    }
+    if (unknown) {
+      return {
+        encoding: transfer.codepage,
+        readOnly: "The host did not say which code set the file is tagged with, so it cannot be written back safely. "
+          + 'Close it, and open it again with F4.',
+      };
+    }
+    if (!tag) return { encoding: transfer.codepage };
+    if (tag === 'binary') return { binary: true };
+    if (/^IBM-/i.test(tag)) return { encoding: tag };
+    if (/^UTF-8$/i.test(tag)) return { binary: true, encoding: tag };
+    if (byteCodec(tag)) return { binary: true, encoding: tag, convert: true };
+    const readOnly = `The file is tagged ${tag}, which mc cannot write as text. `
+      + 'Copy it down as Binary with F5 to edit it.';
+    return /^(ISO8859-|UCS-|UTF-)/i.test(tag)
+      ? { binary: true, readOnly }
+      : { encoding: transfer.codepage, readOnly };
+  }
+
+  /** As `stored` in the version says, so a save cannot change the file's code set. */
+  async save(
+    loc: PaneLocation, name: string, data: Buffer, options: TransferOptions, version: FileVersion,
+  ): Promise<string | undefined> {
+    const stored: Stored = (version.stored as Stored | undefined) ?? this.writeOptions(name, options);
+    if (stored.readOnly) throw new UserFacingError(`${stored.readOnly} Nothing was saved.`);
+    const { binary, encoding, convert } = stored;
+    const body = convert ? byteCodec(encoding!)!.encode(textOf(data))
+      : binary ? data : Buffer.from(textOf(data), 'utf8');
+    const { session, api } = await this.sessions.host(this.kind, loc.profile);
+    return saveVersion(() => api.Upload.bufferToUssFile(session, join(loc.path, name), body, {
+      binary, encoding, etag: version.etag, returnEtag: true,
+    }));
   }
 
   async write(loc: PaneLocation, name: string, data: Buffer, options: TransferOptions): Promise<void> {
@@ -160,14 +238,14 @@ export class UssProvider implements PaneProvider {
     loc: PaneLocation, name: string, source: Readable, options: TransferOptions, signal: AbortSignal,
   ): Promise<void> {
     const { session, api } = await this.sessions.host(this.kind, loc.profile);
-    await pacedUpload(source, signal, (body) =>
-      api.Upload.streamToUssFile(session, join(loc.path, name), body, this.writeOptions(name, options)));
+    const settings = this.writeOptions(name, options);
+    const content = settings.binary ? source : pipeline(source, new Utf8Stream(), () => undefined);
+    await pacedUpload(content, signal, (body) =>
+      api.Upload.streamToUssFile(session, join(loc.path, name), body, settings));
   }
 
   private writeOptions(name: string, options: TransferOptions): { binary?: boolean; encoding?: string } {
-    return resolveMode(options, name, this.settings.binaryExtensions()) === 'binary'
-      ? { binary: true }
-      : { encoding: options.codepage };
+    return this.isBinary(name, options) ? { binary: true } : { encoding: options.codepage };
   }
 
   async exists(loc: PaneLocation, name: string): Promise<boolean> {
@@ -231,6 +309,11 @@ export class UssProvider implements PaneProvider {
     }
     return ids;
   }
+}
+
+/** What the host is asked for: the bytes, or text converted from a code set. */
+function hostOptions(stored: Stored): { binary?: boolean; encoding?: string } {
+  return stored.binary ? { binary: true } : { encoding: stored.encoding };
 }
 
 /**

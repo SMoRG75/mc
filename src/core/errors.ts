@@ -102,6 +102,14 @@ export class CredentialsRefused extends UserFacingError {
   }
 }
 
+/** The host has another version than the one a save was based on; nothing was written. */
+export class ChangedOnHost extends UserFacingError {
+  constructor() {
+    super('It was changed on the host after it was opened.');
+    this.name = 'ChangedOnHost';
+  }
+}
+
 /** z/OSMF or RSE API answered 401, however Imperative chose to report it. */
 export function isAuthFailure(err: unknown): boolean {
   if (typeof err !== 'object' || err === null) return false;

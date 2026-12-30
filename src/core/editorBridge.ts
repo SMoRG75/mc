@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { PaneLocation, TransferOptions } from '../shared/protocol';
-import { findEntry, type ProviderRegistry } from './provider';
-import { describeError, UserFacingError } from './errors';
+import { findEntry, type FileVersion, type PaneProvider, type ProviderRegistry } from './provider';
+import { ChangedOnHost, describeError, UserFacingError } from './errors';
 import { log } from './log';
 import { ebcdicToText } from './ebcdic';
 import { forEditor, resolveMode } from './text';
@@ -23,6 +24,15 @@ interface Target {
   location: PaneLocation;
   entryId: string;
   name: string;
+}
+
+/** A version of a file as it was read, to save on top of and to know again. */
+interface Base {
+  version: FileVersion;
+  /** Its text, as a hash that a document showing it has too. */
+  text: string;
+  /** Its content, as a hash: all there is to compare when the host has no ETags. */
+  content: string;
 }
 
 /**
@@ -48,6 +58,19 @@ export class EditorBridge implements vscode.FileSystemProvider {
   private readonly wrote = new vscode.EventEmitter<PaneLocation>();
   readonly onDidWrite = this.wrote.event;
 
+  /**
+   * The version each open document was made from, by URI: what Ctrl+S may
+   * replace. Anything newer on the host is somebody else's work.
+   */
+  private readonly bases = new Map<string, Base>();
+  /**
+   * Versions read while the document showed something else. VS Code reads again
+   * to reload a document, but so can a search or another extension, and those
+   * must not make a newer version pass for the one being edited. It becomes
+   * the base once the document shows it.
+   */
+  private readonly unseen = new Map<string, Base>();
+
   constructor(
     private readonly providers: ProviderRegistry,
     private readonly transferDefaults: () => TransferOptions,
@@ -71,6 +94,7 @@ export class EditorBridge implements vscode.FileSystemProvider {
       vscode.workspace.registerFileSystemProvider(SCHEME_EBCDIC, bridge, {
         isCaseSensitive: true, isReadonly: true,
       }),
+      vscode.workspace.onDidChangeTextDocument(({ document }) => bridge.shown(document)),
     );
     return bridge;
   }
@@ -130,15 +154,19 @@ export class EditorBridge implements vscode.FileSystemProvider {
         );
       }
 
-      // Same options as a save and as F5: the codepage a file is read with has
-      // to be the one it is written back with.
+      const binary = resolveMode(options, target.name, this.binaryExtensions()) === 'binary';
+      if (uri.scheme === SCHEME_EDIT && provider.open) {
+        const opened = await provider.open(target.location, entry, options, new AbortController().signal);
+        const content = forEditor(opened.content, target.name, 'edit', binary);
+        this.remember(uri, baseOf(opened));
+        return content;
+      }
+
+      // The same options as F5, so what is shown is what a copy would give.
       const content = await provider.read(
         target.location, entry, options, new AbortController().signal,
       );
-      return forEditor(
-        content, target.name, uri.scheme === SCHEME_VIEW ? 'view' : 'edit',
-        resolveMode(options, target.name, this.binaryExtensions()) === 'binary',
-      );
+      return forEditor(content, target.name, uri.scheme === SCHEME_VIEW ? 'view' : 'edit', binary);
     } catch (err) {
       throw toFileSystemError(err, uri);
     }
@@ -160,6 +188,8 @@ export class EditorBridge implements vscode.FileSystemProvider {
           );
         }
         await provider.editForm.write(target.location, entry, Buffer.from(content).toString('utf8'), signal);
+      } else if (provider.open && provider.save) {
+        await this.save(uri, target, provider, Buffer.from(content));
       } else {
         await provider.write(
           target.location, target.name, Buffer.from(content),
@@ -171,6 +201,114 @@ export class EditorBridge implements vscode.FileSystemProvider {
     } catch (err) {
       throw toFileSystemError(err, uri);
     }
+  }
+
+  /** Notes the version just read, as the document's own or as one it does not show yet. */
+  private remember(uri: vscode.Uri, read: Base): void {
+    const key = uri.toString();
+    const document = vscode.workspace.textDocuments.find((d) => d.uri.toString() === key);
+    if (!document || textHash(document.getText()) === read.text) {
+      this.bases.set(key, read);
+      this.unseen.delete(key);
+    } else {
+      this.unseen.set(key, read);
+    }
+  }
+
+  /** A document changed: when it now shows a version that was read, that is its base. */
+  shown(document: vscode.TextDocument): void {
+    const key = document.uri.toString();
+    const read = this.unseen.get(key);
+    // Not while it has changes of its own, which spares hashing it on every key.
+    if (!read || document.isDirty || textHash(document.getText()) !== read.text) return;
+    this.bases.set(key, read);
+    this.unseen.delete(key);
+  }
+
+  /**
+   * Writes `data` over the version it was edited from, and asks before it
+   * replaces any other.
+   *
+   * The host does the comparing, in the same request that writes: a check of
+   * our own beforehand would leave a gap for somebody to save in. Only for a
+   * server without ETags is that the best there is.
+   */
+  private async save(uri: vscode.Uri, target: Target, provider: PaneProvider, data: Buffer): Promise<void> {
+    const key = uri.toString();
+    const signal = new AbortController().signal;
+    const base = this.bases.get(key);
+    const write = (version: FileVersion) =>
+      provider.save!(target.location, target.name, data, this.transferDefaults(), version, signal);
+
+    let written: { etag?: string } | undefined;
+    if (base && (base.version.etag || (await this.current(target, provider, signal))?.content === base.content)) {
+      written = await write(base.version).then((etag) => ({ etag }), unlessChanged);
+    }
+    while (!written) {
+      const now = await this.current(target, provider, signal);
+      if (now && now.text === textHash(data.toString('utf8'))) {
+        // Already there: from a save whose answer was lost, or somebody made the
+        // same change. There is nothing to replace, and nothing to ask.
+        this.bases.set(key, now);
+        this.unseen.delete(key);
+        return;
+      }
+      await this.askToReplace(uri, target, provider, !base ? 'unknown' : now ? 'changed' : 'gone');
+      // On top of the version just looked at, so one arriving meanwhile is asked
+      // about too, and still in the code set the document was opened in.
+      const version = { etag: now?.version.etag, stored: base?.version.stored ?? now?.version.stored };
+      written = await write(version).then((etag) => ({ etag }), unlessChanged);
+    }
+
+    this.unseen.delete(key);
+    // The next save goes on top of this one. Without an ETag for it, it takes
+    // reading back what the host made of the text.
+    const stored = base?.version.stored;
+    const saved = written.etag && stored
+      ? { version: { etag: written.etag, stored }, text: textHash(data.toString('utf8')), content: '' }
+      : await this.current(target, provider, signal).catch(() => undefined);
+    if (saved) this.bases.set(key, saved);
+    else this.bases.delete(key);
+  }
+
+  /** What the host has now; undefined when the file is not there any more. */
+  private async current(target: Target, provider: PaneProvider, signal: AbortSignal): Promise<Base | undefined> {
+    const entry = await findEntry(provider, target.location, target.entryId, signal);
+    return entry && baseOf(await provider.open!(target.location, entry, this.transferDefaults(), signal));
+  }
+
+  /** Returns when the user chose to overwrite; throws, with nothing saved, for anything else. */
+  private async askToReplace(
+    uri: vscode.Uri, target: Target, provider: PaneProvider, why: 'changed' | 'gone' | 'unknown',
+  ): Promise<void> {
+    const where = provider.label(target.location);
+    const what = {
+      changed: `${target.name} was changed on ${where} after you opened it.`,
+      gone: `${target.name} is no longer on ${where}.`,
+      unknown: `${target.name} may have been changed on ${where} since you opened it: `
+        + 'mc no longer knows which version you started from, for instance because the window was reloaded.',
+    }[why];
+    const compare = 'Compare';
+    const overwrite = why === 'gone' ? 'Save Anyway' : 'Overwrite';
+    const answer = await vscode.window.showWarningMessage(
+      what,
+      {
+        modal: true,
+        detail: why === 'gone'
+          ? 'Nothing has been saved. Saving anyway creates it again.'
+          : 'Nothing has been saved. Overwriting replaces the version that is there now with yours.',
+      },
+      ...(why === 'gone' ? [overwrite] : [compare, overwrite]),
+    );
+    if (answer === overwrite) return;
+    if (answer === compare) {
+      const theirs = EditorBridge.uri(target.location, target.entryId, target.name, 'view');
+      // F3 may have shown an older version, which VS Code would show again.
+      this.emitter.fire([{ type: vscode.FileChangeType.Changed, uri: theirs }]);
+      // Not awaited: the diff shows the document this save is holding on to.
+      void vscode.commands.executeCommand('vscode.diff', theirs, uri, `${target.name}: ${where} ↔ yours`);
+    }
+    throw new UserFacingError(`Not saved. ${what} Save again to choose what to do.`);
   }
 
   stat(uri: vscode.Uri): vscode.FileStat {
@@ -209,4 +347,23 @@ function toFileSystemError(err: unknown, uri: vscode.Uri): Error {
   const { message, detail } = describeError(err);
   log.error(`${uri.path}: ${message}`, detail);
   return vscode.FileSystemError.Unavailable(`${uri.path}: ${message}`);
+}
+
+function baseOf(opened: { content: Buffer; version: FileVersion }): Base {
+  return {
+    version: opened.version,
+    text: textHash(opened.content.toString('utf8')),
+    content: createHash('sha256').update(opened.content).digest('hex'),
+  };
+}
+
+/** The same for a file and a document showing it, which has one kind of line break and no BOM. */
+function textHash(text: string): string {
+  return createHash('sha256').update(text.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n')).digest('hex');
+}
+
+/** For a save the host turned down because it has another version: nothing written, so ask. */
+function unlessChanged(err: unknown): undefined {
+  if (err instanceof ChangedOnHost) return undefined;
+  throw err;
 }

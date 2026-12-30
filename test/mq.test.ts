@@ -320,6 +320,24 @@ test('messages are put and deleted inside a queue; on the list, queues are only 
   await assert.rejects(provider.remove(at(''), []), /does not delete queues/);
 });
 
+test('a text file is put as the UTF-8 its descriptor says, however it was saved', async () => {
+  const put: Buffer[] = [];
+  const connections = {
+    run: (_profile: string, use: (c: unknown) => unknown) => use({
+      inquireQueues: async () => [], put: async (_queue: string, body: Buffer) => { put.push(body); },
+    }),
+  } as unknown as MqConnections;
+  const provider = new MqProvider(connections, { pageSize: () => 10, binaryExtensions: () => ['.bin'] });
+  const queue = { kind: 'mq' as const, profile: 'qm1', path: 'queue=DEV.QUEUE.1' };
+  const options = { mode: 'auto', codepage: 'IBM-277', longLines: 'wrap', onConflict: 'ask', destination: '*' } as const;
+  const send = (name: string, bytes: Buffer) =>
+    provider.writeFrom(queue, name, Readable.from([bytes]), options, new AbortController().signal);
+  await send('a.txt', Buffer.from('blåbær', 'latin1'));
+  await send('b.txt', Buffer.from('\ufeffblåbær'));
+  await send('c.bin', Buffer.from('blåbær', 'latin1'));
+  assert.deepEqual(put, [Buffer.from('blåbær'), Buffer.from('blåbær'), Buffer.from('blåbær', 'latin1')]);
+});
+
 test('a saved MQ entry id never switches to a different CorrelId when the first message goes', async () => {
   const first = browsed(Buffer.from('one'), { correlId: Buffer.alloc(24, 1) });
   const second = browsed(Buffer.from('two'), { correlId: Buffer.alloc(24, 2) });

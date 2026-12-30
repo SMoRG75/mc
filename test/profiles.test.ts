@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { defaultProfileFor, profilesFor, type ProfileDto } from '../src/shared/protocol';
-import { applyTag } from '../src/zowe/rse';
+import { codesetOf } from '../src/zowe/version';
 import { SessionManager } from '../src/zowe/sessions';
 
 const profile = (name: string, type: string, isDefault = false): ProfileDto => ({ name, type, isDefault });
@@ -59,14 +59,14 @@ test('a world does not take over a profile of a type it cannot use', async () =>
   assert.equal(await sessions.fits('local', 'test-rse'), false);
 });
 
-test('a USS tag read over RSE decides binary and codepage the way z/OSMF\'s does', () => {
-  const read = (tag: string) => {
-    const options: { binary?: boolean; encoding?: string } = { encoding: 'IBM-277' };
-    applyTag(tag, options);
-    return options;
-  };
-  assert.deepEqual(read('b binary  T=off /u/x'), { encoding: 'IBM-277', binary: true });
-  assert.deepEqual(read('t ISO8859-1   T=on  /u/x'), { encoding: 'IBM-277', binary: true });
-  assert.deepEqual(read('t IBM-1047    T=on  /u/x'), { encoding: 'IBM-1047' });
-  assert.deepEqual(read('- untagged    T=off /u/x'), { encoding: 'IBM-277' });
+test('a USS file\'s tag is read from what chtag prints, and from RSE API\'s bare answer', () => {
+  assert.equal(codesetOf('b binary  T=off /u/x'), 'binary');
+  assert.equal(codesetOf('t ISO8859-1   T=on  /u/x'), 'ISO8859-1');
+  assert.equal(codesetOf('t IBM-1047    T=on  /u/x'), 'IBM-1047');
+  assert.equal(codesetOf('m IBM-1047    T=off /u/x'), 'IBM-1047');
+  assert.equal(codesetOf('- untagged    T=off /u/UTF-8'), undefined, 'the path is not the tag');
+  assert.equal(codesetOf('UTF-8'), 'UTF-8');
+  assert.equal(codesetOf('binary'), 'binary');
+  assert.equal(codesetOf('untagged'), undefined);
+  assert.equal(codesetOf(''), undefined);
 });

@@ -376,6 +376,7 @@ src/
 │  ├─ search.ts            Alt+F7: walks down from a pane, matching names and text
 │  ├─ spool.ts             Temporary file for uploads that must be checked before they are sent
 │  ├─ editorBridge.ts      FileSystemProvider, so F3/F4 open in a real editor
+│  ├─ charset.ts           What a file's bytes stand for: UTF-8, UTF-16, Windows-1252, ISO 8859
 │  ├─ text.ts              Text/binary choice and LRECL fitting, whole or streamed
 │  ├─ settings.ts          Typed reading of the mc.* settings
 │  ├─ log.ts               The Output channel, filtered by mc.log.level
@@ -389,6 +390,7 @@ src/
 └─ zowe/
    ├─ sessions.ts          ProfileInfo → session or host, cached per profile name
    ├─ zosApi.ts            The z/OS calls the providers make, and a zosmf profile's way in
+   ├─ version.ts           ETags for F4 and Ctrl+S, and what a USS file is tagged with
    ├─ rse.ts               An rse profile's way in: the same calls, through IBM's RSE API plug-in
    ├─ tso.ts               TSO commands through z/OSMF's stateless TSO service
    ├─ console.ts           Console commands through z/OSMF's console service
@@ -517,8 +519,24 @@ special case, just `source.readTo()` streaming into `target.writeFrom()`.
   whichever settings scope already defines it, so a workspace value is not
   silently shadowed by a global one. The offered set is `mc.transfer.codepages`
   for sites with a page of their own. It applies to every direction: F3/F4 read
-  with it, Ctrl+S writes with it, and F5 uses it at both ends — a file read in
-  one codepage and written back in another is how national characters get lost.
+  with it, and F5 uses it at both ends. Ctrl+S writes with the one the file was
+  *opened* in, whatever the setting says by then — a file read in one codepage
+  and written back in another is how national characters get lost. A USS file's
+  own tag goes before the setting, and Ctrl+S leaves the tag as it was. The ISO
+  8859 sets z/OSMF hands over as bytes are converted in
+  [`src/core/charset.ts`](src/core/charset.ts).
+- **Ctrl+S replaces the version you edited, and no other.** F4 keeps the
+  host's ETag, and the save sends it as `If-Match`, so the host compares and
+  writes in one step. If somebody else has saved in between, nothing is written
+  until you choose *Overwrite*; *Compare* opens the two side by side. A server
+  that sends no ETags gets a comparison of the content just before the write,
+  which leaves a small gap.
+- **A local text file is read for what it is.** Text goes to the host as UTF-8,
+  but a file on a PC may be Windows-1252 or UTF-16. A byte order mark decides;
+  without one, text that is not UTF-8 is taken to be Windows-1252, and the log
+  says so. Another ANSI page, such as Windows-1250, cannot be told from it: save
+  such a file as UTF-8 first. What is neither is refused before any of it is
+  sent, because F6 deletes the original afterwards.
 - **The panes reopen where you left them.** `mc.panes.*` says where a pane
   *starts*; after that the position that last listed successfully is what comes
   back, so the PDS or USS directory you were working in — which LPAR it was on,

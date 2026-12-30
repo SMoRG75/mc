@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Editors
+
+- **USS files keep their code set.** `Ctrl+S` writes a file back in the code
+  set it is tagged with, and leaves the tag as it was. It used to convert
+  every text file to `mc.transfer.codepage` and tag it with that. Files tagged
+  ISO 8859 now also open with their national characters. A character the code
+  set does not have stops the save, with the line it is in.
+- **Somebody else's changes are not overwritten unasked.** If a member, data
+  set or USS file has changed on the host since you opened it, `Ctrl+S` saves
+  nothing and offers *Compare* or *Overwrite*. It also asks when it no longer
+  knows which version you started from, as after reloading the window with
+  unsaved changes.
+- **The code page stays the one the file was opened in**, also when `F5` has
+  changed `mc.transfer.codepage` in the meantime.
+- `F4` refuses a file whose bytes are not valid UTF-8 after conversion, since
+  saving it would replace them.
+
+### Transfers and deletes
+
+- **Local text files need not be UTF-8.** `F5` and `F6` to MVS, USS and MQ
+  recognize Windows-1252 ("ANSI") and UTF-16, and leave out a byte order mark.
+  Text that is neither UTF-8 nor Windows-1252 is left out of the copy with a
+  message, and `F6` keeps the original. Copies between local folders, and
+  binary files, are still byte for byte.
+- **`F8` deletes where it asked.** A pane that moved to another system while
+  the question was open could have the delete sent there.
+
 ## 1.5.2 — 2026-12-17
 
 [Release notes](https://github.com/SMoRG75/mc/releases/tag/v1.5.2) ·

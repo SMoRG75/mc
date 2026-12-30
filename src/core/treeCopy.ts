@@ -3,6 +3,7 @@ import type { Entry, NewFile, PaneProvider } from './provider';
 import type { TransferRequest } from './transferQueue';
 import { resolveMode } from './text';
 import { describeError } from './errors';
+import { log } from './log';
 
 export type ConflictAnswer = { answer: 'overwrite' | 'skip'; all: boolean };
 
@@ -149,9 +150,17 @@ class Planner {
       if (options.onConflict === 'skip') return;
       if (await this.decide(name, targetLoc, many) === 'skip') return;
     }
+    // Read through before anything is queued: a file whose characters cannot be
+    // converted is left out here, not found out about halfway into the target.
+    // Onto a disk nothing is converted, and the bytes go across as they are.
+    const measured = shaping && !there;
+    const text = measured ? await source.measure!(sourceLoc, entry, this.request.signal) : undefined;
+    const checked = measured || target.kind === 'local' || options.mode === 'binary'
+      ? text
+      : await source.checkText?.(sourceLoc, entry, this.request.signal);
+    if (checked?.assumedAnsi) log.info(`${item.name} is not UTF-8; it is read as Windows-1252.`);
     let allocate: DatasetSpec | undefined;
-    if (shaping && !there) {
-      const text = await source.measure!(sourceLoc, entry, this.request.signal);
+    if (measured) {
       const file = text && target.newFile!(targetLoc, name, text);
       if (file) {
         allocate = file.ask && this.request.allocate

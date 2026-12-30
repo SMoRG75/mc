@@ -28,11 +28,14 @@ await esbuild.build({
   format: 'cjs',
   sourcemap: 'inline',
   logLevel: 'warning',
+  // Only an extension host has the real one. The stand-in has what the tests
+  // use and nothing else, so reaching for more still fails loudly.
+  alias: { vscode: './test/support/vscode.ts' },
   // Nothing under test touches these; a test that reaches one should fail
   // loudly rather than pull the host API into the bundle. ibmmq is native and
   // looks for the MQ client as it loads: only its constants are read, from
   // node_modules, never the module itself.
-  external: ['vscode', '@zowe/secrets-for-zowe-sdk', 'ibmmq'],
+  external: ['@zowe/secrets-for-zowe-sdk', 'ibmmq'],
 });
 
 const run = spawnSync(

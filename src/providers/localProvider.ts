@@ -8,7 +8,7 @@ import type { Capabilities, ColumnDef, PaneLocation, TransferOptions } from '../
 import type {
   Destination, Entry, Listing, ListOptions, PaneProvider, SourceItem, TextShape,
 } from '../core/provider';
-import { measureText } from '../core/text';
+import { checkText, measureText } from '../core/text';
 
 interface LocalRef { fullPath: string; isDirectory: boolean }
 
@@ -115,6 +115,12 @@ export class LocalProvider implements PaneProvider {
     const ref = entry.ref as LocalRef;
     if (ref.isDirectory) return undefined;
     return measureText(createReadStream(ref.fullPath), signal);
+  }
+
+  async checkText(
+    _loc: PaneLocation, entry: Entry, signal: AbortSignal,
+  ): Promise<Pick<TextShape, 'assumedAnsi'>> {
+    return checkText(createReadStream((entry.ref as LocalRef).fullPath), signal);
   }
 
   async readTo(

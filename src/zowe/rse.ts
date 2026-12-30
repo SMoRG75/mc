@@ -8,9 +8,10 @@ import {
   CreateDataSetTypeEnum, type ICreateDataSetOptions, type IListOptions, type IZosFilesResponse,
 } from '@zowe/zos-files-for-zowe-sdk';
 import type { IDownloadSpoolContentParms, IJob, IJobFile } from '@zowe/zos-jobs-for-zowe-sdk';
-import { describeError, UserFacingError } from '../core/errors';
+import { ChangedOnHost, describeError, UserFacingError } from '../core/errors';
 import { log } from '../core/log';
 import type { TsoReply } from './tso';
+import { codesetOf, etagOf } from './version';
 import type { ZosApi, ZosHost } from './zosApi';
 
 /**
@@ -57,7 +58,7 @@ interface LoadedProfile {
 }
 
 interface ContentOptions { stream?: Writable; binary?: boolean; encoding?: string }
-interface UploadOptions { binary?: boolean; encoding?: string; localEncoding?: string }
+interface UploadOptions { binary?: boolean; encoding?: string; localEncoding?: string; etag?: string }
 
 interface RseMvs {
   getSession(): AbstractSession;
@@ -163,12 +164,14 @@ export function rseHost(profileName: string, args: IProfArgAttrs[]): ZosHost {
   };
   const mvs = new RseRestMvsApi(loaded);
   const session = mvs.getSession();
+  const uss = new RseRestUssApi(loaded);
   return {
     type: 'rse',
     // Who and where, for the serializer and for "my jobs"; the calls below
     // each use the session their own class made from the same profile.
     session,
-    api: rseApi(rse, mvs, new RseRestUssApi(loaded), new RseRestJesApi(loaded)),
+    api: rseApi(rse, mvs, uss, new RseRestJesApi(loaded)),
+    fileTag: async (path) => codesetOf(await uss.getTag(path)),
     tso: (command) => rseTso(rse, session, command),
     console: async () => {
       throw new UserFacingError(
@@ -248,12 +251,16 @@ function rseApi(rse: RsePlugin, mvs: RseMvs, uss: RseUss, jes: RseJes): ZosApi {
     },
     // The plug-in uploads from files, so a stream is put in one first.
     Upload: {
-      bufferToDataSet: async (_session, buffer, dataSetName, options) =>
-        uploaded(await mvs.uploadFromBuffer(buffer, dataSetName, uploadOptions(options))),
+      bufferToDataSet: async (_session, buffer, dataSetName, options) => {
+        await sameVersion(buffer, options?.etag, (stream) => mvs.getContents(dataSetName, { ...contentOptions(options), stream }));
+        return uploaded(await mvs.uploadFromBuffer(buffer, dataSetName, uploadOptions(options)));
+      },
       streamToDataSet: (_session, stream, dataSetName, options) =>
         spooled(stream, async (file) => uploaded(await mvs.putContents(file, dataSetName, uploadOptions(options)))),
-      bufferToUssFile: async (_session, path, buffer, options) =>
-        uploaded(await uss.uploadFromBuffer(buffer, path, ussUploadOptions(options))),
+      bufferToUssFile: async (_session, path, buffer, options) => {
+        await sameVersion(buffer, options?.etag, (stream) => uss.getContents(path, { ...contentOptions(options), stream }));
+        return uploaded(await uss.uploadFromBuffer(buffer, path, ussUploadOptions(options)));
+      },
       streamToUssFile: (_session, path, stream, options) =>
         spooled(stream, async (file) => uploaded(await uss.putContent(file, path, ussUploadOptions(options)))),
     },
@@ -277,7 +284,6 @@ function rseApi(rse: RsePlugin, mvs: RseMvs, uss: RseUss, jes: RseJes): ZosApi {
       dataSet: (_session, dataSetName) => mvs.hRecallDataSet(dataSetName),
     },
     Utilities: {
-      applyTaggedEncoding: async (_session, path, options) => applyTag(await uss.getTag(path), options),
       renameUSSFile: async (_session, from, to) => {
         await uss.rename(from, to);
         return Buffer.alloc(0);
@@ -351,9 +357,29 @@ function contentOptions(options?: { binary?: boolean; encoding?: string }): Cont
  * code page all the same, so it reads back as garbage. Saying what the bytes
  * are is the one way to make it take the word for it, and they are UTF-8: that
  * is what mc hands over as text.
+ *
+ * A code set beside `binary` is what the file is tagged with afterwards; the
+ * bytes are in it already.
  */
-function ussUploadOptions(options?: { binary?: boolean; encoding?: string }): UploadOptions {
-  return options?.binary ? { binary: true } : { encoding: options?.encoding, localEncoding: 'UTF-8' };
+function ussUploadOptions(options?: UploadOptions): UploadOptions {
+  const { binary, encoding, etag } = options ?? {};
+  return {
+    ...(binary ? { binary, ...(encoding ? { encoding } : {}) } : { encoding, localEncoding: 'UTF-8' }),
+    ...(etag ? { etag } : {}),
+  };
+}
+
+/**
+ * The plug-in leaves the ETag out when there is nothing to upload, so emptying
+ * a file somebody else has changed has to be caught here.
+ */
+async function sameVersion(
+  buffer: Buffer, etag: string | undefined, read: (stream: Writable) => Promise<IZosFilesResponse>,
+): Promise<void> {
+  if (!etag || buffer.length > 0) return;
+  let now: string | undefined;
+  await collect(async (stream) => { now = etagOf(await read(stream)); });
+  if (now !== etag) throw new ChangedOnHost();
 }
 
 /** A download into memory, for the SDK calls that answer with the content itself. */
@@ -369,24 +395,12 @@ async function collect(download: (stream: Writable) => Promise<unknown>): Promis
   return Buffer.concat(chunks);
 }
 
-/**
- * What the z/OSMF SDK does with a file's tag, done with the tag the plug-in
- * reads: binary and the ASCII and Unicode sets come over untouched, an EBCDIC
- * page is what the text is converted from.
- */
-export function applyTag(tag: string, options: { binary?: boolean; encoding?: string }): void {
-  const text = tag.trim();
-  if (/^b(inary)?\b/i.test(text) || /\b(ISO8859-|UCS-|UTF-)/i.test(text)) {
-    options.binary = true;
-    return;
-  }
-  const ebcdic = /\bIBM-\d+\b/i.exec(text);
-  if (ebcdic) options.encoding = ebcdic[0].toUpperCase();
-}
-
 /** Only what decides how the bytes go up; the rest of the SDK's options mean nothing to RSE. */
-function uploadOptions(options?: { binary?: boolean; encoding?: string }): UploadOptions {
-  return options?.binary ? { binary: true } : { encoding: options?.encoding };
+function uploadOptions(options?: UploadOptions): UploadOptions {
+  return {
+    ...(options?.binary ? { binary: true } : { encoding: options?.encoding }),
+    ...(options?.etag ? { etag: options.etag } : {}),
+  };
 }
 
 /**

@@ -93,6 +93,25 @@ export interface TextShape {
   /** Lines — records, once it is a data set. */
   lines: number;
   bytes: number;
+  /** It was read as Windows-1252, for want of being UTF-8. */
+  assumedAnsi?: boolean;
+}
+
+/**
+ * What a save has to know about the version it replaces: which one it was, and
+ * how it was stored. Both come from the read it began with, so a file cannot be
+ * read in one code page and written back in another.
+ */
+export interface FileVersion {
+  /** The host's own mark for the content. Not every server sends one. */
+  etag?: string;
+  /** How the content was stored, as the provider that read it puts it. */
+  stored?: unknown;
+}
+
+export interface OpenedFile {
+  content: Buffer;
+  version: FileVersion;
 }
 
 /** How a file that is not there yet has to be made before it can be written. */
@@ -247,6 +266,25 @@ export interface PaneProvider {
     loc: PaneLocation, entry: Entry, options: TransferOptions, signal: AbortSignal,
   ): Promise<Buffer>;
 
+  /**
+   * `read` for F4, with what `save` needs to write the same file back. Left
+   * out along with `save` where nothing is edited through mc.
+   */
+  open?(
+    loc: PaneLocation, entry: Entry, options: TransferOptions, signal: AbortSignal,
+  ): Promise<OpenedFile>;
+
+  /**
+   * Ctrl+S: writes `data` the way `version` was stored, but only while the host
+   * still has that version — otherwise it throws `ChangedOnHost` and writes
+   * nothing. A version without an ETag is written unconditionally. Resolves
+   * with the new version's ETag, if the host gives one.
+   */
+  save?(
+    loc: PaneLocation, name: string, data: Buffer,
+    options: TransferOptions, version: FileVersion, signal: AbortSignal,
+  ): Promise<string | undefined>;
+
   /** Writes `data` into `loc` under `name`, creating or replacing it. */
   write(
     loc: PaneLocation, name: string, data: Buffer,
@@ -296,10 +334,19 @@ export interface PaneProvider {
 
   /**
    * A file's lines, read through once — for a copy to shape what it lands in.
-   * Undefined for something that is not text. Left out where reading a file
-   * costs a download: only local disk measures.
+   * Undefined for something that is not text, and an error for text whose
+   * characters cannot be told. Left out where reading a file costs a
+   * download: only local disk measures.
    */
   measure?(loc: PaneLocation, entry: Entry, signal: AbortSignal): Promise<TextShape | undefined>;
+
+  /**
+   * Reads a text file through to see that its characters can be told, and
+   * throws when they cannot — before a copy that converts them sends any.
+   * `measure` finds that out too, so one of the two is enough. Only where
+   * the text can be in something else than UTF-8 and reading it is cheap.
+   */
+  checkText?(loc: PaneLocation, entry: Entry, signal: AbortSignal): Promise<Pick<TextShape, 'assumedAnsi'>>;
 
   /**
    * What a file copied into `loc` as `name`, which is not there yet, has to be

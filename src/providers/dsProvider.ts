@@ -8,7 +8,8 @@ import type {
   Capabilities, ColumnDef, DatasetSpec, PaneLocation, TransferOptions,
 } from '../shared/protocol';
 import type {
-  Destination, Entry, FolderShape, Listing, ListOptions, Locate, NewFile, PaneProvider, SourceItem, TextShape,
+  Destination, Entry, FileVersion, FolderShape, Listing, ListOptions, Locate, NewFile, OpenedFile, PaneProvider,
+  SourceItem, TextShape,
 } from '../core/provider';
 import type { SessionManager } from '../zowe/sessions';
 import { CredentialsRefused, describeError, UserFacingError } from '../core/errors';
@@ -16,7 +17,9 @@ import { log } from '../core/log';
 import { spooled } from '../core/spool';
 import { fixedRecords, lengthPrefixed, type Records } from '../core/records';
 import { fitToRecordLength, RecordFitter, resolveMode } from '../core/text';
+import { textOf } from '../core/charset';
 import { pacedDownload, pacedUpload } from '../zowe/flow';
+import { openVersion, saveVersion } from '../zowe/version';
 import type { ZosHost } from '../zowe/zosApi';
 
 export interface DsSettings {
@@ -455,6 +458,27 @@ export class DsProvider implements PaneProvider {
       api.Download.dataSet(session, dsname, { ...this.readOptions(loc, entry, options), stream }));
   }
 
+  async open(
+    loc: PaneLocation, entry: Entry, options: TransferOptions, signal: AbortSignal,
+  ): Promise<OpenedFile> {
+    const { session, api } = await this.sessions.host(this.kind, loc.profile);
+    const stored = this.readOptions(loc, entry, options);
+    const { content, etag } = await openVersion(signal, (stream) =>
+      api.Download.dataSet(session, qualify(entry.ref as DsRef), { ...stored, stream, returnEtag: true }));
+    return { content, version: { etag, stored } };
+  }
+
+  /** In the code page it was read in, though F5 may have changed the default since. */
+  async save(
+    loc: PaneLocation, name: string, data: Buffer, options: TransferOptions, version: FileVersion,
+  ): Promise<string | undefined> {
+    const stored = version.stored as { binary?: boolean; encoding?: string } | undefined;
+    const as: TransferOptions = stored
+      ? { ...options, mode: stored.binary ? 'binary' : 'text', codepage: stored.encoding ?? options.codepage }
+      : options;
+    return saveVersion(() => this.put(loc, name, data, as, { etag: version.etag, returnEtag: true }));
+  }
+
   private readOptions(
     loc: PaneLocation, entry: Entry, options: TransferOptions,
   ): { binary?: boolean; encoding?: string } {
@@ -465,6 +489,13 @@ export class DsProvider implements PaneProvider {
   async write(
     loc: PaneLocation, name: string, data: Buffer, options: TransferOptions,
   ): Promise<void> {
+    await this.put(loc, name, data, options);
+  }
+
+  private async put(
+    loc: PaneLocation, name: string, data: Buffer, options: TransferOptions,
+    condition: { etag?: string; returnEtag?: boolean } = {},
+  ): Promise<IZosFilesResponse> {
     const host = await this.sessions.host(this.kind, loc.profile);
     const { session, api } = host;
     const target = targetOf(loc, name);
@@ -472,18 +503,17 @@ export class DsProvider implements PaneProvider {
     const lrecl = await this.prepare(host, loc, name, options, binary);
 
     if (binary) {
-      await api.Upload.bufferToDataSet(session, data, target, { binary: true });
-      return;
+      return api.Upload.bufferToDataSet(session, data, target, { binary: true, ...condition });
     }
 
-    const records = fitToRecordLength(data.toString('utf8'), lrecl, options.longLines);
-    await api.Upload.bufferToDataSet(
+    const records = fitToRecordLength(textOf(data), lrecl, options.longLines);
+    return api.Upload.bufferToDataSet(
       session,
       // Each record ends in a newline rather than being joined by one: an empty
       // file is no records, not one blank record.
       Buffer.from(records.map((record) => `${record}\n`).join(''), 'utf8'),
       target,
-      { encoding: options.codepage },
+      { encoding: options.codepage, ...condition },
     );
   }
 
