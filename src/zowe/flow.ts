@@ -66,7 +66,7 @@ export function pacedUpload<T>(
 export async function pacedDownload<T>(
   sink: Writable, signal: AbortSignal, call: (sink: Writable) => Promise<T>,
 ): Promise<T> {
-  const result = await whenProfileFree(() => {
+  const result = await whenProfileFree(async () => {
     const body = new Writable({
       write: (chunk: Buffer, _encoding, done) => { sink.write(chunk, done); },
     });
@@ -76,15 +76,24 @@ export async function pacedDownload<T>(
     // would wait for it: closing its own stream is what makes it give up.
     const onClose = () => { body.destroy(); };
     sink.once('close', onClose);
-    return track(signal, (request) => {
-      request.once('response', (response: IncomingMessage) => pace(response, body));
-    }, () => call(body)).finally(() => sink.off('close', onClose));
+    try {
+      const answer = await track(signal, (request) => {
+        request.once('response', (response: IncomingMessage) => pace(response, body));
+      }, () => call(body));
+      // Not an empty file: whoever has nothing to write still ends the stream.
+      if (!body.writableEnded) throw new Error('The download ended without handing over the content.');
+      // The RSE plug-in answers before what it has written is taken.
+      await ended(body, signal);
+      return answer;
+    } finally {
+      sink.off('close', onClose);
+    }
   }, signal);
   await ended(sink, signal);
   return result;
 }
 
-/** Ends `sink` and waits until it has taken everything. */
+/** Ends `sink`, if it is not already, and waits until it has taken everything. */
 function ended(sink: Writable, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     finished(sink, { readable: false, signal }, (err) => {

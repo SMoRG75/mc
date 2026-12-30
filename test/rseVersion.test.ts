@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { Session } from '@zowe/imperative';
 import { ChangedOnHost } from '../src/core/errors';
 import { DsProvider } from '../src/providers/dsProvider';
+import { JesProvider } from '../src/providers/jesProvider';
 import { UssProvider } from '../src/providers/ussProvider';
 import type { Entry } from '../src/core/provider';
 import type { TransferOptions } from '../src/shared/protocol';
@@ -49,7 +51,10 @@ fs.writeFileSync(path.join(dir, 'index.js'), `
     uploadFromBuffer(...args) { return write(...args); }
     async getTag() { return host.tag; }
   };
-  exports.RseRestJesApi = Api;
+  exports.RseRestJesApi = class extends Api {
+    // The plug-in does not wait for the stream; for an older server it does not use it at all.
+    async downloadSingleSpool({ stream }) { if (host.streams) { stream.write(host.content); stream.end(); } }
+  };
 `);
 const before = process.env.ZOWE_CLI_HOME;
 process.env.ZOWE_CLI_HOME = home;
@@ -63,7 +68,7 @@ interface Upload { name: string; content: Buffer; options: Record<string, unknow
 const plugin = {
   session: new Session({ hostname: '127.0.0.1', port: 1, type: 'basic', user: 'u', password: 'p' }),
   content: Buffer.alloc(0), etag: 'first' as string | undefined, tag: '',
-  reads: [] as Record<string, unknown>[], writes: [] as Upload[],
+  streams: true, reads: [] as Record<string, unknown>[], writes: [] as Upload[],
 };
 (globalThis as unknown as { mcRseTest: typeof plugin }).mcRseTest = plugin;
 beforeEach(() => { Object.assign(plugin, { etag: 'first', reads: [], writes: [] }); });
@@ -83,6 +88,23 @@ const inUss = { kind: 'uss' as const, profile: 'p', path: '/u/me' };
 const inLib = { kind: 'ds' as const, profile: 'p', path: 'USER.LIB' };
 const file = { ref: { path: '/u/me/a', isDirectory: false }, dto: { name: 'a' } } as unknown as Entry;
 const member = { ref: { kind: 'member', dsname: 'USER.LIB', member: 'A' }, dto: { name: 'A' } } as unknown as Entry;
+
+test('over RSE, a spool file streams whole, and one the server cannot stream is not taken for empty', async () => {
+  const jes = new JesProvider(sessions, { defaultOwner: () => '' });
+  const at = { kind: 'jes' as const, profile: 'p', path: 'JOB1' };
+  const spool = { ref: { kind: 'spool', jobname: 'A', jobid: 'JOB1', spoolId: 2, ddname: 'B' }, dto: { name: 'B' } };
+  const read = async () => {
+    const chunks: Buffer[] = [];
+    const sink = new PassThrough();
+    sink.on('data', (chunk: Buffer) => chunks.push(chunk));
+    await jes.readTo(at, spool as unknown as Entry, options, sink, signal);
+    return Buffer.concat(chunks);
+  };
+  plugin.content = Buffer.alloc(300_000, 'spool ');
+  assert.deepEqual(await read(), plugin.content);
+  plugin.streams = false;
+  await assert.rejects(read(), /too old to stream a spool file/);
+});
 
 test('over RSE, a tagged file goes back as it was tagged, on the version it was read as', async () => {
   plugin.tag = 'ISO8859-1';

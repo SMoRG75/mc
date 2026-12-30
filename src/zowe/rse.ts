@@ -300,7 +300,16 @@ function rseApi(rse: RsePlugin, mvs: RseMvs, uss: RseUss, jes: RseJes): ZosApi {
       getJcl: (_session, jobname, jobid) => jes.getJclForJob({ jobname, jobid } as IJob),
     },
     DownloadJobs: {
-      downloadSpoolContentCommon: (_session, parms) => jes.downloadSingleSpool(parms),
+      downloadSpoolContentCommon: async (_session, parms) => {
+        await jes.downloadSingleSpool(parms);
+        // On an older server the plug-in leaves the stream alone and writes a file of its own.
+        if (parms.stream && !parms.stream.writableEnded) {
+          throw new UserFacingError(
+            'RSE API on this host is too old to stream a spool file from.',
+            'It takes RSE API 1.0.10 or later. F3 shows the spool file all the same.',
+          );
+        }
+      },
     },
     DeleteJobs: {
       deleteJob: async (_session, jobname, jobid) => {

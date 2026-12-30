@@ -10,6 +10,8 @@
   your ISPF profile because another request has it (`ISPT036`), mc waits and
   asks again, up to three times in 3.5 seconds. The message that comes if it
   still fails no longer says that the other request came from outside mc.
+- **Copying a spool file over an old RSE API says why it cannot.** It takes RSE
+  API 1.0.10 or later; with an older one the copy never finished.
 
 ## 1.5.3 — 2026-12-30
 

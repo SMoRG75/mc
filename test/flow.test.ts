@@ -183,6 +183,30 @@ test('a response that breaks off halfway fails instead of hanging', async () => 
   }
 });
 
+test('a download that never got to its stream is an error, not an empty file', async () => {
+  let finished = false;
+  const sink = new Writable({ write: (_chunk, _encoding, done) => done(), final: (done) => { finished = true; done(); } });
+  await assert.rejects(pacedDownload(sink, new AbortController().signal, async () => 'done'), /without handing over/);
+  assert.equal(finished, false);
+});
+
+test('a client that answers before its writes are taken still delivers all of them', async () => {
+  // As the RSE plug-in does, with a sink slow enough for the rest to be waiting.
+  const chunks: string[] = [];
+  const sink = new Writable({
+    highWaterMark: 1,
+    write(chunk: Buffer, _encoding, done) {
+      chunks.push(chunk.toString());
+      setTimeout(done, 20);
+    },
+  });
+  await pacedDownload(sink, new AbortController().signal, async (stream) => {
+    for (const part of ['one', 'two', 'three']) stream.write(part);
+    stream.end();
+  });
+  assert.deepEqual(chunks, ['one', 'two', 'three']);
+});
+
 test('concurrent uploads are each paced by their own request', async () => {
   // The request is found through the async context of the call that made it,
   // so two transfers at once must not end up gated by each other's socket.
