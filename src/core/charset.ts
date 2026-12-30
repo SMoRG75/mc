@@ -88,21 +88,33 @@ export function textOf(bytes: Buffer): string {
   return reader.write(bytes) + reader.end();
 }
 
-/** Text in whatever `TextReader` reads, passed on as UTF-8 without a byte order mark. */
+/**
+ * Text in whatever `TextReader` reads, passed on as a USS file has it: UTF-8,
+ * no byte order mark, and a LF at the end of a line.
+ *
+ * The SDK would take the CR out of a CRLF too, but only when it runs on
+ * Windows, and not when the two arrive in separate chunks.
+ */
 export class Utf8Stream extends Transform {
   private readonly reader = new TextReader();
+  /** A CR the last piece ended in, held back until it shows whether a LF follows. */
+  private heldCr = '';
 
   override _transform(chunk: Buffer, _encoding: BufferEncoding, done: TransformCallback): void {
-    this.pass(() => this.reader.write(chunk), done);
+    this.pass(() => {
+      const text = this.heldCr + this.reader.write(chunk);
+      this.heldCr = text.endsWith('\r') ? '\r' : '';
+      return text.slice(0, text.length - this.heldCr.length);
+    }, done);
   }
 
   override _flush(done: TransformCallback): void {
-    this.pass(() => this.reader.end(), done);
+    this.pass(() => this.heldCr + this.reader.end(), done);
   }
 
   private pass(read: () => string, done: TransformCallback): void {
     try {
-      const text = read();
+      const text = read().replace(/\r\n/g, '\n');
       done(null, text ? Buffer.from(text, 'utf8') : undefined);
     } catch (err) {
       done(err as Error);

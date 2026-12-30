@@ -26,8 +26,15 @@
   Text that is neither UTF-8 nor Windows-1252 is left out of the copy with a
   message, and `F6` keeps the original. Copies between local folders, and
   binary files, are still byte for byte.
+- **Text copied to USS gets LF line ends on every platform.** On Linux and
+  macOS, `F5` and `F6` sent the CR of a file with Windows line ends along.
 - **`F8` deletes where it asked.** A pane that moved to another system while
   the question was open could have the delete sent there.
+
+### Dependencies
+
+- `sanitize-html`, `domutils` and `parse5` are updated to versions without
+  known vulnerabilities. The first two come with the Zowe SDK.
 
 ## 1.5.2 — 2026-12-17
 

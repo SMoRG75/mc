@@ -4,7 +4,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Readable } from 'node:stream';
-import { byteCodec, TextReader, textOf } from '../src/core/charset';
+import { byteCodec, TextReader, textOf, Utf8Stream } from '../src/core/charset';
 import { forEditor, measureText } from '../src/core/text';
 import { TransferQueue } from '../src/core/transferQueue';
 import { planCopy } from '../src/core/treeCopy';
@@ -81,6 +81,16 @@ test('ISO 8859 sets go both ways, and a character one does not have is refused',
 /* ------------------------------------------------------------------ */
 /* F5 and F6, from a real folder                                       */
 /* ------------------------------------------------------------------ */
+
+test('text for USS gets LF line ends on every platform, wherever the chunks end', async () => {
+  const bytes = Buffer.from('blå\r\n\r\ngrød\ra\r\r\nb\r');
+  for (let size = 1; size <= bytes.length; size += 1) {
+    const chunks = Array.from({ length: Math.ceil(bytes.length / size) }, (_, i) => bytes.subarray(i * size, (i + 1) * size));
+    const out: Buffer[] = [];
+    for await (const chunk of Readable.from(chunks).pipe(new Utf8Stream())) out.push(chunk as Buffer);
+    assert.equal(Buffer.concat(out).toString('utf8'), 'blå\n\ngrød\ra\r\nb\r', `in chunks of ${size}`);
+  }
+});
 
 const local = new LocalProvider(() => 100);
 const options: TransferOptions = {
