@@ -59,8 +59,10 @@ npm run vsix
 code --install-extension mainframe-commander-1.5.4.vsix
 ```
 
-The maintainer publishes the VSIX manually to the Visual Studio Marketplace.
-The Marketplace version may therefore lag behind the GitHub release.
+The Marketplace version is published from its tag by
+[`publish.yml`](.github/workflows/publish.yml): GitHub Actions builds and tests
+the tag, and the maintainer approves the package before it goes out. It may
+therefore lag behind the GitHub release.
 
 ### Development and testing
 

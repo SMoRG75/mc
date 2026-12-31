@@ -89,6 +89,5 @@ if (fs.existsSync(vsix)) {
   const mb = (fs.statSync(vsix).size / 1024 / 1024).toFixed(1);
   console.log(`\n${path.basename(vsix)} — ${mb} MB`);
   console.log('Install locally:  code --install-extension ' + path.basename(vsix));
-  console.log('Publish:          npx vsce publish   (needs a Marketplace token for publisher '
-    + `"${manifest.publisher}")`);
+  console.log(`Publish:          gh workflow run publish.yml -f tag=v${manifest.version}   (once the tag is pushed)`);
 }
